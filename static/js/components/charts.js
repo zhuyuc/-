@@ -15,7 +15,7 @@ async function selectChartSecurity(id, name, code, currency) {
   $('#chart-title').textContent = `${name} ${code}`;
   const holding = (state.holdings || []).find(item => String(item.security_id ?? item.id) === String(id));
   $('#chart-cost').textContent = holding ? `成本 ${money(Number(holding.average_cost), currency)}` : '';
-  $('#chart-latest').textContent = holding ? `最新 ${priceMoney(Number(holding.last_price), currency)}` : '';
+  $('#chart-latest').innerHTML = holding ? `最新 ${priceMoney(Number(holding.last_price), currency)}${priceBadge(holding)}` : '';
   syncHoldingSelection();
   try {
     const data = await request(`/api/prices?security_id=${encodeURIComponent(id)}&range=${encodeURIComponent(state.range)}`);

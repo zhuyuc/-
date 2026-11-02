@@ -33,6 +33,7 @@ async function loadReviews() {
   } catch (error) {
     toast(error.message, true);
     $('#review-container').innerHTML = `<div class="empty-state">暂时无法加载复盘。${escapeHtml(error.message)}</div>`;
+    $('#review-scope-menu').innerHTML = '';
   } finally {
     setRefreshing('#review-container', false);
     setRefreshing('#review-scope-menu', false);

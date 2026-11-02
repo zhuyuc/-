@@ -1889,11 +1889,31 @@ def latest_price(conn: sqlite3.Connection, security_id: str) -> sqlite3.Row | No
     return None
 
 
+def latest_price_dates(conn: sqlite3.Connection) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT s.currency, MAX(d.price_date) AS latest FROM securities s "
+        "JOIN daily_prices d ON d.security_id = s.security_id GROUP BY s.currency"
+    ).fetchall()
+    return {row["currency"]: row["latest"] for row in rows if row["latest"]}
+
+
+def price_state(price: sqlite3.Row | dict[str, Any] | None, currency: str, market_dates: dict[str, str]) -> dict[str, Any]:
+    if price is None:
+        return {"price_date": None, "price_status": None, "price_stale": False}
+    price_date = price["price_date"]
+    if price["price_type"] == "seed" or not price_date:
+        return {"price_date": price_date, "price_status": "seed", "price_stale": False}
+    baseline = market_dates.get(currency)
+    stale = bool(baseline and price_date < baseline)
+    return {"price_date": price_date, "price_status": "stale" if stale else "ok", "price_stale": stale}
+
+
 def portfolio(conn: sqlite3.Connection) -> dict[str, Any]:
     holdings: list[dict[str, Any]] = []
     groups: dict[str, dict[str, Any]] = {"CNY": {"market_value": "0.00", "unrealized_pnl": "0.00", "holdings": []}, "HKD": {"market_value": "0.00", "unrealized_pnl": "0.00", "holdings": []}}
     realized_by_currency: dict[str, Decimal] = {}
     total_by_currency: dict[str, Decimal] = {}
+    market_dates = latest_price_dates(conn)
     for sec in conn.execute("SELECT * FROM securities ORDER BY security_id"):
         qty, remaining, realized, _, invested = recalculate_security(conn, sec["security_id"], persist=False)
         price = latest_price(conn, sec["security_id"])
@@ -1904,12 +1924,14 @@ def portfolio(conn: sqlite3.Connection) -> dict[str, Any]:
         total_by_currency[sec["currency"]] = total_by_currency.get(sec["currency"], DECIMAL_ZERO) + total
         if qty <= 0:
             continue
+        price_meta = price_state(price, sec["currency"], market_dates)
         item = {
             "security_id": sec["security_id"], "code": sec["code"], "name": sec["name"],
             "exchange": sec["exchange"], "market": sec["market"], "currency": sec["currency"],
             "quantity": quantity_text(qty), "remaining_cost": money(remaining), "average_cost": price_text(remaining / qty if qty else DECIMAL_ZERO),
             "invested_cost": money(invested),
-            "last_price": price_text(last), "price_date": price["price_date"] if price else None,
+            "last_price": price_text(last), "price_date": price_meta["price_date"],
+            "price_status": price_meta["price_status"], "price_stale": price_meta["price_stale"],
             "price_type": price["price_type"] if price else None, "market_value": money(value),
             "unrealized_pnl": money(total - realized), "realized_pnl": money(realized),
             "total_pnl": money(total),
@@ -1937,12 +1959,14 @@ def price_series(conn: sqlite3.Connection, security_id: str, start: str, end: st
 def watch_payload(conn: sqlite3.Connection, range_key: str = "6m") -> dict[str, Any]:
     cutoff = range_cutoff(range_key) or ""
     items: list[dict[str, Any]] = []
+    market_dates = latest_price_dates(conn)
     for row in conn.execute("SELECT * FROM watch_items WHERE status <> 'removed' ORDER BY updated_at DESC, id DESC"):
         security = get_security(conn, row["security_id"])
         if security is None:
             continue
         price = latest_price(conn, row["security_id"])
         last = decimal(price["price"]) if price else DECIMAL_ZERO
+        price_meta = price_state(price, security["currency"], market_dates)
         target = decimal(row["target_price"]) if row["target_price"] else None
         gap = None
         reached = None
@@ -1960,7 +1984,8 @@ def watch_payload(conn: sqlite3.Connection, range_key: str = "6m") -> dict[str, 
                 "exchange": security["exchange"], "market": security["market"], "currency": security["currency"],
                 "target_price": money(target) if target is not None else None,
                 "status": row["status"], "last_price": price_text(last) if last > 0 else None,
-                "price_date": price["price_date"] if price else None,
+                "price_date": price_meta["price_date"], "price_status": price_meta["price_status"],
+                "price_stale": price_meta["price_stale"],
                 "gap_pct": gap, "reached": reached,
                 "notes_count": count,
                 "series": price_series(conn, row["security_id"], cutoff),
@@ -1989,6 +2014,7 @@ def board_payload(conn: sqlite3.Connection, range_key: str) -> dict[str, Any]:
     traded = conn.execute(
         "SELECT DISTINCT security_id FROM trades WHERE voided = 0 ORDER BY security_id"
     ).fetchall()
+    market_dates = latest_price_dates(conn)
     for row in traded:
         security_id = row["security_id"]
         security = get_security(conn, security_id)
@@ -1998,6 +2024,7 @@ def board_payload(conn: sqlite3.Connection, range_key: str) -> dict[str, Any]:
         fees = sum((decimal(item[0]) for item in conn.execute("SELECT fee_total FROM trades WHERE security_id = ? AND voided = 0", (security_id,))), DECIMAL_ZERO)
         price = latest_price(conn, security_id)
         last = decimal(price["price"]) if price else DECIMAL_ZERO
+        price_meta = price_state(price, security["currency"], market_dates)
         # 总盈亏按真实现金流：持仓市值 + 卖出净额 − 买入总成本；浮动＝总盈亏−已实现，保证三数相加自洽
         total_pnl = (qty * last if qty > 0 else DECIMAL_ZERO) + sold_net_total(conn, security_id) - invested
         unrealized = total_pnl - realized
@@ -2035,6 +2062,8 @@ def board_payload(conn: sqlite3.Connection, range_key: str) -> dict[str, Any]:
                 "unrealized": money(unrealized), "total_pnl": money(total_pnl),
                 "pnl_ratio": (total_pnl / invested * 100) if invested > 0 else None,
                 "fees": money(fees), "cost_line": price_text(remaining / qty) if qty > 0 else None,
+                "price_date": price_meta["price_date"], "price_status": price_meta["price_status"],
+                "price_stale": price_meta["price_stale"],
                 "series": series, "marks": marks, "range_change": range_change,
             }
         )

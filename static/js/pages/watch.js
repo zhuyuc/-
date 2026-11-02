@@ -1,7 +1,7 @@
 /* js/pages/watch.js — Quiet Terminal v2 | split from app.js [(1685, 1955)] */
 async function loadWatch() {
   const wrap = $('#watch-cards');
-  if (!state.watch) wrap.innerHTML = '<div class="empty-state">正在加载关注…</div>';
+  if (!state.watch) wrap.innerHTML = skeletonBoardCards(2, 4);
   try {
     const base = await request(`/api/watch?range=${encodeURIComponent(state.watchRange)}`);
     state.watchCache = { [state.watchRange]: base };
@@ -39,7 +39,7 @@ function watchCardHtml(item) {
     ['距目标价', gap == null ? '--' : `${gap > 0 ? '高于目标' : gap < 0 ? '低于目标' : '等于目标'}${gap === 0 ? '' : ` ${Math.abs(gap).toFixed(2)}%`}`, ''],
   ];
   const note = item.latest_note;
-  return `<article class="board-card watch-card${reached ? ' watch-reached' : ''}" data-wid="${escapeAttr(item.id)}"><div class="board-card-head"><div><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.code)} · ${escapeHtml(item.exchange || '')}</small>${badge}</div><button class="text-action watch-detail" data-id="${escapeAttr(item.id)}">跟进记录</button></div><div class="board-metrics">${metrics.map(([label, value, klass]) => `<div><span>${label}</span><strong class="${klass}">${value}</strong></div>`).join('')}</div><div class="watch-meta-row"><button type="button" class="text-action muted watch-notes-open" data-id="${escapeAttr(item.id)}">${note ? `跟进 ${number(item.notes_count ?? 0, 0)} 条 · 最近 ${formatDateTime(note.updated_at)}` : '还没有跟进分析'}</button><div class="range-tabs board-card-ranges">${Object.entries(BOARD_RANGE_LABELS).map(([value, label]) => `<button class="board-range${value === (item.range || state.watchRange) ? ' active' : ''}" data-brange="${value}">${label}</button>`).join('')}</div></div><div class="board-chart-wrap"><canvas class="board-chart" role="img" aria-label="${escapeAttr(item.name)} ${escapeAttr(BOARD_RANGE_LABELS[item.range || state.watchRange] || '')}价格与目标价走势折线图" data-wid="${escapeAttr(item.id)}"></canvas><div class="chart-tip hidden"></div>${(item.series || []).length < 2 ? '<div class="chart-empty">暂无价格数据</div>' : ''}</div><div class="watch-actions"><button class="secondary watch-note-add" data-id="${escapeAttr(item.id)}">写跟进</button><button class="secondary watch-edit" data-id="${escapeAttr(item.id)}">编辑目标价</button>${bought ? '' : `<button class="primary watch-buy" data-id="${escapeAttr(item.id)}">买入建仓</button>`}<button class="text-action danger watch-remove" data-id="${escapeAttr(item.id)}">移除</button></div></article>`;
+  return `<article class="board-card watch-card${reached ? ' watch-reached' : ''}" data-wid="${escapeAttr(item.id)}"><div class="board-card-head"><div><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.code)} · ${escapeHtml(item.exchange || '')}</small>${priceBadge(item)}${badge}</div><button class="text-action watch-detail" data-id="${escapeAttr(item.id)}">跟进记录</button></div><div class="board-metrics">${metrics.map(([label, value, klass]) => `<div><span>${label}</span><strong class="${klass}">${value}</strong></div>`).join('')}</div><div class="watch-meta-row"><button type="button" class="text-action muted watch-notes-open" data-id="${escapeAttr(item.id)}">${note ? `跟进 ${number(item.notes_count ?? 0, 0)} 条 · 最近 ${formatDateTime(note.updated_at)}` : '还没有跟进分析'}</button><div class="range-tabs board-card-ranges">${Object.entries(BOARD_RANGE_LABELS).map(([value, label]) => `<button class="board-range${value === (item.range || state.watchRange) ? ' active' : ''}" data-brange="${value}">${label}</button>`).join('')}</div></div><div class="board-chart-wrap"><canvas class="board-chart" role="img" aria-label="${escapeAttr(item.name)} ${escapeAttr(BOARD_RANGE_LABELS[item.range || state.watchRange] || '')}价格与目标价走势折线图" data-wid="${escapeAttr(item.id)}"></canvas><div class="chart-tip hidden"></div>${(item.series || []).length < 2 ? '<div class="chart-empty">暂无价格数据</div>' : ''}</div><div class="watch-actions"><button class="secondary watch-note-add" data-id="${escapeAttr(item.id)}">写跟进</button><button class="secondary watch-edit" data-id="${escapeAttr(item.id)}">编辑目标价</button>${bought ? '' : `<button class="primary watch-buy" data-id="${escapeAttr(item.id)}">买入建仓</button>`}<button class="text-action danger watch-remove" data-id="${escapeAttr(item.id)}">移除</button></div></article>`;
 }
 
 function renderWatch() {
@@ -183,7 +183,7 @@ async function openWatchDetail(item) {
   if (!item) return;
   state.watchDetail = item;
   $('#watch-detail-title').textContent = `跟进记录 · ${item.name}`;
-  $('#watch-detail-meta').textContent = `${item.code} · ${exchangeLabel(item.exchange)} · 最新 ${item.last_price == null ? '--' : money(Number(item.last_price), item.currency)} · 目标 ${item.target_price == null ? '未设置' : money(Number(item.target_price), item.currency)}`;
+  $('#watch-detail-meta').innerHTML = `${escapeHtml(item.code)} · ${escapeHtml(exchangeLabel(item.exchange))} · 最新 ${item.last_price == null ? '--' : money(Number(item.last_price), item.currency)}${priceBadge(item)} · 目标 ${item.target_price == null ? '未设置' : money(Number(item.target_price), item.currency)}`;
   $('#watch-notes').innerHTML = '<div class="muted">加载中…</div>';
   openModal('#watch-detail-modal');
   try {

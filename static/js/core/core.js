@@ -63,11 +63,14 @@ const state = {
   cashTab: 'CNY',
   cashInitialized: false,
   cashEntries: [],
+  stalePriceIds: new Set(),
   tradeFeeTotal: 0
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+const HOLDINGS_SKELETON = '<div class="skeleton-view skeleton-holdings" aria-hidden="true">' + Array.from({ length: 4 }, () => '<div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div>').join('') + '</div>';
 
 function beijingParts(value) {
   const date = new Date(value);
@@ -213,9 +216,30 @@ function editorError(editor, label) {
 function setRefreshing(selector, on) {
   const el = $(selector);
   if (!el) return;
-  el.classList.toggle('refreshing', on);
+  const skeleton = !!el.querySelector('.skeleton-view') || !!el.closest('.is-loading');
+  el.classList.toggle('refreshing', on && !skeleton);
   if (on) el.setAttribute('aria-busy', 'true');
   else el.removeAttribute('aria-busy');
+}
+
+function setDashboardSkeleton(on) {
+  const page = $('#page-overview');
+  if (!page) return;
+  page.classList.toggle('is-loading', !!on);
+  if (on) {
+    page.setAttribute('aria-busy', 'true');
+    ['#hero-cny-value', '#hero-hkd-value', '#hero-cny-pnl', '#hero-hkd-pnl', '#hero-cny-cash', '#hero-hkd-cash', '#realized-pnl', '#unrealized-pnl', '#holding-count'].forEach(selector => {
+      const el = $(selector);
+      if (el) el.textContent = '--';
+    });
+  } else {
+    page.removeAttribute('aria-busy');
+  }
+}
+
+function skeletonBoardCards(count = 2, metricCount = 3) {
+  const metrics = Array.from({ length: metricCount }, () => '<div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div>').join('');
+  return Array.from({ length: count }, () => `<article class="skeleton-view skeleton-board-card" aria-hidden="true"><div class="skeleton-board-head"><div><span class="skeleton-line w45"></span><span class="skeleton-line w28"></span></div><span class="skeleton-line w20"></span></div><div class="skeleton-board-metrics${metricCount === 4 ? ' four' : ''}">${metrics}</div><div class="skeleton-chart"></div></article>`).join('');
 }
 
 function roundHalfUp3(value) { const n = Math.abs(Number(value)); if (n < 1e-6) return 0; const mag = Number(`${n}e3`); return Number(`${Math.round(mag)}e-3`); }
@@ -235,6 +259,19 @@ function priceMoney(value, currency = 'CNY') {
   const digits = currency === 'HKD' ? 3 : 2;
   const n = Number(value);
   return `${n < 0 ? '-' : ''}${currency === 'HKD' ? 'HK$' : '¥'}${Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
+function priceBadge(item) {
+  if (!item) return '';
+  const securityId = item.security_id ?? item.id;
+  const stale = item.price_stale === true || (securityId != null && state.stalePriceIds.has(String(securityId)));
+  if (stale) {
+    const date = item.price_date ? String(item.price_date).slice(5) : '';
+    const title = item.price_date ? `行情日期 ${item.price_date}，未更新到最新交易日` : '行情未更新，沿用最近一次价格';
+    return `<span class="price-flag" title="${escapeAttr(title)}">旧价${date ? ` ${escapeHtml(date)}` : ''}</span>`;
+  }
+  if (item.price_status === 'seed') return '<span class="price-flag" title="参考价，无行情日期">参考价</span>';
+  return '';
 }
 
 function tplanPriceValue(value, currency = 'CNY') {
@@ -274,10 +311,14 @@ function showApp(user) {
   const name = state.user.username || state.user.name || '本地账号';
   $('#account-name').textContent = name;
   $('#account-avatar').textContent = name.slice(0, 1).toUpperCase();
+  state.stalePriceIds = new Set();
+  setDashboardSkeleton(true);
+  const holdings = $('#holdings-container');
+  if (holdings) holdings.innerHTML = HOLDINGS_SKELETON;
   const firstLoad = loadDashboard();
   syncPrices({ quiet: true }).then(async result => {
     try { await firstLoad; } catch { /* 首屏失败已提示 */ }
-    if (result?.updated > 0) loadDashboard({ priceOnly: true, silent: true });
+    if (result?.updated > 0 || (result?.stale || []).length) loadDashboard({ priceOnly: true, silent: true });
   }, () => {});
 }
 
@@ -300,7 +341,9 @@ async function syncPrices(options = {}) {
     if (!quiet) toast(`行情更新失败：${error.message}`, true);
     throw error;
   }
-  const stale = (result?.stale || []).length;
+  const staleIds = Array.isArray(result?.stale) ? result.stale : [];
+  state.stalePriceIds = new Set(staleIds.map(String));
+  const stale = staleIds.length;
   const skipped = result?.skipped_markets || [];
   if (result?.degraded) {
     markSyncState(`${syncStamp()} 行情不完整，${stale} 只沿用旧价`, true);
@@ -357,6 +400,7 @@ async function loadDashboard(options = {}) {
       $('#holdings-container .empty-retry')?.addEventListener('click', () => loadDashboard());
     }
   } finally {
+    setDashboardSkeleton(false);
     if (!silent) {
       setRefreshing('#holdings-container', false);
       setRefreshing('.summary-grid', false);

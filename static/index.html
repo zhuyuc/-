@@ -77,7 +77,7 @@
         <button class="primary" id="quick-trade-btn" type="button">记一笔</button>
       </div><div class="top-actions trade-tools hidden" id="trade-tools-bar"><button class="secondary" id="open-history-btn">交易记录</button></div><div class="top-actions review-tools hidden" id="review-tools-bar"><span class="review-period-wrap"><select id="review-period" aria-label="持仓周期筛选"><option value="">全部周期</option><option value="short">短期 · 1月左右</option><option value="medium">中期 · 3月左右</option><option value="long">长期 · 2年左右</option><option value="forever">终身</option></select><svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></span><span class="review-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg><input id="review-filter" placeholder="搜索企业或复盘内容…"></span><button class="primary" id="open-review-btn">＋ 新增复盘</button></div></header>
 
-      <section id="page-overview" class="page active-page">
+      <section id="page-overview" class="page active-page is-loading" aria-busy="true">
         <div class="overview-head"><div><h2>资产脉搏</h2><p>人民币与港币独立核算 · 不做跨币种合计</p></div></div>
         <div class="summary-grid">
           <article class="summary-card summary-hero">
@@ -105,7 +105,7 @@
         </div>
         <section class="panel holdings-panel">
           <div class="panel-head"><h2>当前持仓</h2><button class="text-action" data-go="trade">记录一笔交易</button></div>
-          <div id="holdings-container" class="holdings-stack"><div class="empty-state">正在加载持仓…</div></div>
+          <div id="holdings-container" class="holdings-stack"><div class="skeleton-view skeleton-holdings" aria-hidden="true"><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div></div></div>
         </section>
         <section class="panel chart-panel">
           <div class="panel-head"><div><h2 id="chart-title"></h2></div><div class="range-tabs"><button class="range active" data-range="month">本月</button><button class="range" data-range="3m">3 个月</button><button class="range" data-range="6m">半年</button><button class="range" data-range="1y">1 年</button><button class="range" data-range="all">全部</button></div></div>
@@ -116,13 +116,13 @@
       <section id="page-board" class="page">
         <div id="board-totals"></div>
         <div class="board-sec-head"><h2>个股盈亏</h2><small>含已清仓股票</small></div>
-        <div id="board-cards" class="board-cards"><div class="empty-state">正在加载看板…</div></div>
+        <div id="board-cards" class="board-cards"><article class="skeleton-view skeleton-board-card" aria-hidden="true"><div class="skeleton-board-head"><div><span class="skeleton-line w45"></span><span class="skeleton-line w28"></span></div><span class="skeleton-line w20"></span></div><div class="skeleton-board-metrics"><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div></div><div class="skeleton-chart"></div></article><article class="skeleton-view skeleton-board-card" aria-hidden="true"><div class="skeleton-board-head"><div><span class="skeleton-line w45"></span><span class="skeleton-line w28"></span></div><span class="skeleton-line w20"></span></div><div class="skeleton-board-metrics"><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div></div><div class="skeleton-chart"></div></article></div>
       </section>
 
       <section id="page-watch" class="page">
         <div class="board-top"><div id="watch-totals" class="board-summary"></div><div class="watch-filters"><div class="market-pills" id="watch-markets"><button type="button" class="market-pill active" data-wmarket="all">全部市场</button><button type="button" class="market-pill" data-wmarket="a">A 股</button><button type="button" class="market-pill" data-wmarket="hk">港股</button></div><div class="market-pills" id="watch-status"><button type="button" class="market-pill active" data-wstatus="all">全部状态</button><button type="button" class="market-pill" data-wstatus="watching">关注中</button><button type="button" class="market-pill" data-wstatus="bought">已建仓</button></div></div></div>
         <div class="section-heading compact"><div><h2>关注列表</h2></div><button class="primary" id="open-watch-btn">＋ 添加关注</button></div>
-        <div id="watch-cards" class="board-cards"><div class="empty-state">正在加载关注…</div></div>
+        <div id="watch-cards" class="board-cards"><article class="skeleton-view skeleton-board-card" aria-hidden="true"><div class="skeleton-board-head"><div><span class="skeleton-line w45"></span><span class="skeleton-line w28"></span></div><span class="skeleton-line w20"></span></div><div class="skeleton-board-metrics four"><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div></div><div class="skeleton-chart"></div></article><article class="skeleton-view skeleton-board-card" aria-hidden="true"><div class="skeleton-board-head"><div><span class="skeleton-line w45"></span><span class="skeleton-line w28"></span></div><span class="skeleton-line w20"></span></div><div class="skeleton-board-metrics four"><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div><div><span class="skeleton-line w50"></span><span class="skeleton-line w70"></span></div></div><div class="skeleton-chart"></div></article></div>
       </section>
 
       <section id="page-trade" class="page">
@@ -158,9 +158,9 @@
 
       <section id="page-review" class="page">
         <div class="review-layout">
-          <aside class="review-rail"><div class="rail-title">企业</div><div id="review-scope-menu" class="scope-list" aria-label="复盘企业二级菜单"></div></aside>
+          <aside class="review-rail"><div class="rail-title">企业</div><div id="review-scope-menu" class="scope-list" aria-label="复盘企业二级菜单"><div class="skeleton-view skeleton-scope" aria-hidden="true"><span class="skeleton-line w85"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w45"></span></div></div></aside>
           <div class="review-main">
-            <div id="review-container" class="review-stack"><div class="empty-state">正在加载复盘…</div></div>
+            <div id="review-container" class="review-stack"><article class="skeleton-view skeleton-review-card" aria-hidden="true"><span class="skeleton-line w38"></span><span class="skeleton-line"></span><span class="skeleton-line w85"></span><span class="skeleton-line w25"></span></article><article class="skeleton-view skeleton-review-card" aria-hidden="true"><span class="skeleton-line w38"></span><span class="skeleton-line"></span><span class="skeleton-line w85"></span><span class="skeleton-line w25"></span></article></div>
           </div>
         </div>
       </section>

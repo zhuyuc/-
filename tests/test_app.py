@@ -147,6 +147,17 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([tuple(row) for row in rows], [("9.999", "9.999", "9.999")])
         self.assertEqual(busy, 15000)
 
+    def test_price_state_marks_stale_quotes(self):
+        self.assertFalse(app.price_state(None, "CNY", {})["price_stale"])
+        seed = {"price_date": None, "price_type": "seed"}
+        self.assertEqual(app.price_state(seed, "CNY", {"CNY": "2026-11-02"})["price_status"], "seed")
+        stale = {"price_date": "2026-10-30", "price_type": "latest"}
+        state = app.price_state(stale, "CNY", {"CNY": "2026-11-02"})
+        self.assertTrue(state["price_stale"])
+        self.assertEqual(state["price_status"], "stale")
+        current = {"price_date": "2026-11-02", "price_type": "latest"}
+        self.assertFalse(app.price_state(current, "CNY", {"CNY": "2026-11-02"})["price_stale"])
+
     def test_security_search_is_read_only_and_refresh_is_explicit(self):
         self.register("searcher")
         remote_row = ("HK:01810", "01810", "小米集团-W", "XMJTW", "", "HKEX", "HK", "HKD", 100)
