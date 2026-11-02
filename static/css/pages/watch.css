@@ -1,0 +1,68 @@
+/* Quiet Terminal v2 | watch */
+.watch-actions{display:flex;gap:var(--sp-2);align-items:center;margin-top:var(--sp-3);flex-wrap:wrap}
+.watch-note-time{color:var(--muted-2);font-size:var(--fs-xs);display:block;margin-bottom:var(--sp-2)}
+.watch-reached{border-color:var(--teal)}
+.watch-note{border:1px solid var(--line);border-radius:var(--r-card);padding:var(--sp-3);margin-bottom:var(--sp-3);background:var(--surface-2)}
+.watch-note-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--sp-2)}
+.watch-note-head small{color:var(--muted-2);font-size:var(--fs-xs)}
+#watch-detail-meta{color:var(--muted-2);font-size:var(--fs-xs);margin:4px 0 0}
+#watch-modal input,#watch-modal select{width:100%;padding:10px 11px;border:1px solid var(--border);border-radius:var(--r-control);background:var(--panel);color:var(--ink);outline:none}
+#watch-modal input:focus{border-color:var(--teal);box-shadow:var(--focus-ring)}
+.watch-note-time{display:block;margin:0 0 var(--sp-2)}
+.watch-notes-open{display:block;margin:0 0 var(--sp-2);text-align:left}
+#watch-notes{max-height:min(56vh,560px);overflow:auto;padding-right:4px}
+.watch-meta-row{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-2);flex-wrap:wrap;margin-bottom:var(--sp-2)}
+.watch-meta-row .watch-notes-open{margin-bottom:0}
+.watch-filters{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-1)}
+@media (max-width:800px){.watch-filters{align-items:flex-start}}
+#watch-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}
+@media(max-width:1100px){#watch-cards{grid-template-columns:1fr}}
+#watch-modal .modal-head{padding:16px 18px}
+#watch-modal .modal-head h2{font-size:15px;font-weight:600;margin:0}
+.watch-modal-body{padding:16px 18px;overflow:auto;flex:1;min-height:0}
+.watch-field{display:grid;gap:7px;margin-bottom:16px;font-size:12px;font-weight:600;color:var(--ink-soft)}
+.watch-label{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.watch-label em{font-style:normal;font-size:11px;font-weight:400;color:var(--muted)}
+#watch-modal #watch-security-search{width:100%;height:40px;padding:0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);color:var(--ink);font-size:13px;font-weight:400;outline:none}
+#watch-modal #watch-security-search:focus{border-color:var(--teal);box-shadow:var(--focus-ring)}
+#watch-modal #watch-search-block{display:grid;gap:0}
+#watch-modal #watch-security-results{margin-top:6px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
+#watch-modal #watch-selected-security{margin:0;border:1px solid var(--teal-border);background:var(--teal-soft);border-radius:9px;padding:10px 12px;align-items:center}
+#watch-modal #watch-selected-security strong{font-size:13px}
+#watch-modal #watch-selected-security small{font-size:11px;color:var(--muted)}
+#watch-modal .field-wrap{position:relative;display:block}
+#watch-modal .field-wrap input{width:100%;height:40px;padding:0 56px 0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums;outline:none}
+#watch-modal .field-wrap input:focus{border-color:var(--teal);box-shadow:var(--focus-ring)}
+.watch-target-hint{font-size:11px;color:var(--muted);font-weight:400}
+.watch-note-toggle{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px dashed var(--border);border-radius:9px;padding:10px 12px;font-size:12px;font-weight:600;color:var(--ink-soft)}
+.watch-note-toggle em{font-style:normal;font-size:11px;font-weight:400;color:var(--muted);margin-left:4px}
+.watch-note-toggle button{border:0;background:transparent;color:var(--teal);font-size:11px;font-weight:600;padding:0}
+.watch-note-body{margin-top:8px;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+#watch-modal #watch-editor{min-height:120px;padding:10px 12px;background:var(--surface-2);font-size:13px;line-height:1.7}
+#watch-modal .watch-foot{margin:0;padding:12px 18px;border-top:1px solid var(--line);justify-content:flex-end}
+#watch-save:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:620px){#watch-modal .modal-body{padding:14px 13px}
+#watch-modal .watch-foot{padding:12px 13px}}
+#watch-note-modal .modal-head{padding:16px 18px}
+#watch-note-modal .modal-head h2{font-size:15px;font-weight:600;margin:0}
+.watch-note-modal-body{padding:16px 18px;overflow:auto;flex:1;min-height:0}
+.watch-note-context{display:flex;justify-content:space-between;align-items:center;gap:14px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:11px 13px;margin-bottom:12px;flex-wrap:wrap}
+.watch-note-context strong{font-size:13px;font-weight:600}
+.watch-note-context small{display:block;margin-top:3px;font-size:11px;color:var(--muted)}
+.watch-note-target{font-size:11px;font-weight:600;color:var(--teal);background:var(--teal-soft);border-radius:999px;padding:4px 9px;white-space:nowrap}
+.watch-note-editor-label{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:7px;font-size:12px;font-weight:600;color:var(--ink-soft)}
+.watch-note-editor-label em{font-style:normal;font-size:10.5px;font-weight:400;color:var(--muted-2)}
+#watch-note-modal #watchnote-toolbar{border:1px solid var(--border);border-bottom:0;border-radius:10px 10px 0 0;background:var(--panel);padding:6px 8px}
+#watch-note-modal #watchnote-editor{border:1px solid var(--border);border-top:0;border-radius:0 0 10px 10px;min-height:230px;padding:12px 14px;background:var(--surface-2);font-size:13px;line-height:1.8}
+#watch-note-modal #watchnote-editor:empty::before{content:'写下这次跟进：价格位置、量能、计划…';color:var(--muted-2)}
+#watch-note-modal #watchnote-toolbar.hidden + #watchnote-editor{border-top:1px solid var(--border);border-radius:10px;min-height:200px;color:var(--ink-soft)}
+#watch-note-modal .watch-note-foot{margin:0;padding:12px 18px;border-top:1px solid var(--line);justify-content:flex-end}
+#watch-note-save:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:620px){#watch-note-modal .modal-body{padding:14px 13px}
+#watch-note-modal .watch-note-foot{padding:12px 13px}
+#watch-note-modal #watchnote-editor{min-height:190px}}
+@media (max-width:900px){.watch-actions{width:100%}}
+@media (max-width:620px){.watch-actions .primary,.watch-actions .secondary{flex:1 1 calc(50% - 4px)}
+.watch-note-head{flex-wrap:wrap;gap:8px}}
+#watch-cards .watch-meta-row{padding:0 18px 10px}
+#watch-cards .watch-actions{padding:0 18px 14px;gap:8px}

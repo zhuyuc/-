@@ -1,0 +1,24 @@
+/* Quiet Terminal v2 | base */
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink)}
+small{font-size:var(--fs-xs)}
+button,input,select{font:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.muted{color:var(--muted)}
+.center{text-align:center;padding:var(--sp-6)}
+.wide{width:100%}
+.positive{color:var(--up)!important}
+.negative{color:var(--down)!important}
+.toast{position:fixed;left:50%;top:18px;z-index:60;opacity:0;transform:translate(-50%,-10px);max-width:calc(100vw - 32px);text-align:center;background:var(--toast);color:#fff;padding:10px 14px;border-radius:var(--r-control);font-size:var(--fs-sm);transition:.2s;pointer-events:none}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media (prefers-color-scheme: dark){.toast{border:1px solid var(--border)}}
+.refreshing{opacity:.5;pointer-events:none;transition:opacity .15s}
+.field-error{display:block;color:var(--red);font-size:var(--fs-xs);margin-top:4px}
+@media (max-width:620px){input,select,textarea{font-size:16px!important}}
+html,body{background:var(--qt-bg);color:var(--qt-text)}
+body{font-family:"Noto Sans SC","Source Han Sans SC","Microsoft YaHei",system-ui,sans-serif;font-size:13px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.positive{color:var(--qt-up)!important}
+.negative{color:var(--qt-down)!important}
+.refreshing{opacity:.45}
+.toast{background:var(--qt-toast);color:#fff;border:1px solid var(--qt-line-strong);border-radius:10px;font-size:12px;box-shadow:var(--qt-shadow)}

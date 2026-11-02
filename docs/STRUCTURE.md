@@ -16,9 +16,9 @@ mnjy/
 ├─ scripts/             # 运维/批处理脚本
 │  └─ daily_close.py    # 收盘快照任务（Windows 计划任务 mnjy-daily-close 调用）
 ├─ static/              # 前端资源（由服务端直接提供）
-│  ├─ index.html
-│  ├─ app.js
-│  └─ styles.css
+│  ├─ index.html        # 应用外壳
+│  ├─ css/              # tokens / base / layout / components / pages
+│  └─ js/               # core / components / pages / main.js
 ├─ tests/               # 自动化测试（unittest）
 │  └─ test_app.py
 └─ data/                # 运行时数据（gitignore：账号库 SQLite、server.log、daily_close.log）
@@ -40,6 +40,6 @@ mnjy/
 
 - 根目录只允许出现：`app.py`、`.gitignore` 与 `docs/ static/ tests/ scripts/ data/` 五个目录。
 - **移动 `scripts/daily_close.py` 必须同步更新 Windows 计划任务 `mnjy-daily-close` 的动作路径**（当前为 `D:\project\mnjy\scripts\daily_close.py`），否则 16:30 收盘快照会静默失效。
-- 命名：Python 模块/脚本用 snake_case；文档用大写+下划线（`PRODUCT_SPEC.md`）或约定俗成的 `README.md`；前端沿用 `index.html` / `app.js` / `styles.css`。
+- 命名：Python 模块/脚本用 snake_case；文档用大写+下划线（`PRODUCT_SPEC.md`）或约定俗成的 `README.md`；前端按 `css/{tokens,base,layout,components,pages}` 与 `js/{core,components,pages,main}` 分层。
 - 生成物（`__pycache__/`、`.pytest_cache/`）已被 `.gitignore` 忽略，不要提交，也不要手工复制到项目里。
 - 临时产物（截图、导出、试算脚本）不要落在项目目录；需要长期保留的脚本放 `scripts/`，需要长期保留的说明放 `docs/`。

@@ -110,7 +110,7 @@ class ApiTests(unittest.TestCase):
         with urlopen(self.base + "/", timeout=3) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("且听龙吟", response.read().decode("utf-8"))
-        with urlopen(self.base + "/static/app.js", timeout=3) as response:
+        with urlopen(self.base + "/static/js/core/core.js", timeout=3) as response:
             self.assertEqual(response.status, 200)
             self.assertIn("/api/portfolio", response.read().decode("utf-8"))
         self.register("routes")

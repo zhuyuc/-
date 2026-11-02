@@ -22,7 +22,7 @@ python app.py
 
 ```powershell
 python -m unittest discover -s tests -v
-node --check static/app.js
+Get-ChildItem static/js -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
 python -m py_compile app.py
 ```
 
