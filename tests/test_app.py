@@ -353,8 +353,19 @@ class ApiTests(unittest.TestCase):
         moving = result["plan"]["cost_after"]
         self.assertEqual(moving["method"], "moving_average")
         self.assertEqual(moving["unit_before"], "10.005")
-        # 已知腿视为你已持有，只推演目标卖出腿：移动加权下卖出不改变每股成本
-        self.assertEqual(moving["unit_after"], "10.005")
+        # 两笔都还没成交，按顺序完整推演：先买入 100 股，再卖出 100 股
+        self.assertEqual(moving["unit_after"], "10.009")
+
+        # 先买后卖且卖出数量超过当前持仓：先把买入腿推演进来再卖，不判超卖
+        status, big = self.request("POST", "/api/t-plans/solve", {**amount_body, "quantity": 2000, "known_gross": 55600, "target_value": 27, "preview": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(big["plan"]["quantity"], "2000.000")
+        self.assertGreater(float(big["plan"]["cost_after"]["unit_after"]), float(moving["unit_before"]))
+
+        # 预览只管算，卖出数量超过持仓也不拦；真正记录计划时才校验
+        preview_body = {"security_id": "A:000001", "direction": "sell_first", "quantity": 5000, "known_gross": 50000, "target_type": "amount", "target_value": 10, "preview": True}
+        status, _ = self.request("POST", "/api/t-plans/solve", preview_body)
+        self.assertEqual(status, 200)
 
         # 比率 5% 与金额 10.5 正算出同一条腿价格（不反解）
         status, by_pct = self.request("POST", "/api/t-plans/solve", {**amount_body, "target_type": "percent", "target_value": 5})
@@ -526,14 +537,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(linked["plan"]["status"], "open")
         self.assertEqual([link["leg"] for link in linked["plan"]["links"]], ["known"])
 
-        # 已知腿一律视为你已持有：带不带 plan_id 的预览都只推演目标腿（这里卖出清仓 → 无做T后成本）
+        # 带 plan_id 时已知买入已关联真实成交、已在持仓里，只推演卖出（清仓 → 无做T后成本）；
+        # 不带 plan_id 是纯模拟，两笔都未成交，先买后卖后仍持有 100 股
         solve_body = {"security_id": "A:000001", "direction": "buy_first", "quantity": 100, "known_gross": 1000, "target_type": "percent", "target_value": 5, "preview": True}
         status, with_plan = self.request("POST", "/api/t-plans/solve", {**solve_body, "plan_id": plan_id})
         self.assertEqual(status, 200)
         status, without_plan = self.request("POST", "/api/t-plans/solve", solve_body)
         self.assertEqual(status, 200)
         self.assertIsNone(with_plan["plan"]["cost_after"]["unit_after"])
-        self.assertIsNone(without_plan["plan"]["cost_after"]["unit_after"])
+        self.assertIsNotNone(without_plan["plan"]["cost_after"]["unit_after"])
 
         status, sell = self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "sell", "quantity": 100, "unit_price": 10.6, "gross_amount": 1060, "trade_date": today})
         self.assertEqual(status, 201)
@@ -826,16 +838,16 @@ class ApiTests(unittest.TestCase):
 
         # 同一组价格，往返净收益与腿序无关
         self.assertEqual(buy_first["plan"]["plan_net"], sell_first["plan"]["plan_net"])
-        # 做T后成本只推演目标腿（已知腿视为你已持有）：先买后卖=只推演卖出，移动加权下每股成本不变；先卖后买=只推演回补买入
-        self.assertEqual(buy_first["plan"]["cost_after"]["unit_after"], buy_first["plan"]["cost_after"]["unit_before"])
+        # 两笔都未成交、按方向顺序完整推演：移动加权下腿序影响成本（先买后卖 10.009 / 先卖后买 10.010）
         self.assertEqual(buy_first["plan"]["cost_after"]["unit_before"], "10.005")
-        self.assertNotEqual(sell_first["plan"]["cost_after"]["unit_after"], sell_first["plan"]["cost_after"]["unit_before"])
+        self.assertEqual(buy_first["plan"]["cost_after"]["unit_after"], "10.009")
+        self.assertEqual(sell_first["plan"]["cost_after"]["unit_after"], "10.010")
 
-        # 买入腿在移动加权与摊薄下算法相同，两种口径的做T后成本应一致
+        # 摊薄口径下卖出净额冲减成本，往返顺序不影响最终每股成本
         self.request("PUT", "/api/settings", {"cost_method": "diluted"})
         status, buy_first_d = self.request("POST", "/api/t-plans/solve", {"security_id": "A:000001", "direction": "buy_first", "quantity": 100, "known_gross": 1000, "target_type": "amount", "target_value": 10.5})
         status, sell_first_d = self.request("POST", "/api/t-plans/solve", {"security_id": "A:000001", "direction": "sell_first", "quantity": 100, "known_gross": 1050, "target_type": "amount", "target_value": 10})
-        self.assertEqual(sell_first["plan"]["cost_after"]["unit_after"], sell_first_d["plan"]["cost_after"]["unit_after"])
+        self.assertEqual(buy_first_d["plan"]["cost_after"]["unit_after"], sell_first_d["plan"]["cost_after"]["unit_after"])
         self.assertLess(float(buy_first_d["plan"]["cost_after"]["unit_after"]), float(buy_first_d["plan"]["cost_after"]["unit_before"]))
 
 

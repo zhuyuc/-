@@ -1418,12 +1418,12 @@ def _fee_total(conn: sqlite3.Connection, market: str, side: str, gross: Decimal,
     return sum((decimal(line["amount"]) for line in calculate_fees(conn, market, side, gross, qty)), DECIMAL_ZERO)
 
 
-def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction: str, qty: Decimal, known_gross: Decimal, target_type: str, target_value: Decimal) -> dict[str, Any]:
+def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction: str, qty: Decimal, known_gross: Decimal, target_type: str, target_value: Decimal, enforce_holdings: bool = True) -> dict[str, Any]:
     """已知一条腿的数量与毛金额；另一腿价格由目标维度正算得出（比率=相对已知价的百分比，金额=每股成交价），再正算费用与净收益。不做任何反解。"""
     market = market_from_security(security)
     known_side = "buy" if direction == "buy_first" else "sell"
     other_side = "sell" if known_side == "buy" else "buy"
-    if known_side == "sell":
+    if known_side == "sell" and enforce_holdings:
         qty_now = recalculate_security(conn, security["security_id"], persist=False)[0]
         if qty > qty_now:
             raise AppError(f"做T卖出数量超过当前持仓（可卖 {quantity_text(qty_now)}）")
@@ -1529,35 +1529,39 @@ def project_cost_after_round_trip(
     known_gross: Decimal, known_fees: Decimal, solved_gross: Decimal, solved_fees: Decimal,
     skip_legs: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """按当前成本口径推演做T后的每股成本：已知腿视为你已持有（持仓已含），只推演目标腿；目标腿若已关联真实成交则同样不重复计入。"""
+    """按当前成本口径推演做T后的每股成本：两笔都视为尚未成交，按方向顺序完整模拟（先买后卖=买入→卖出，先卖后买=卖出→回补）；已关联真实成交的腿不重复计入。卖出数量超过当时持仓时不给做T后成本。"""
     method = cost_method(conn)
     qty_now, remaining, _realized, lots, _invested = recalculate_security(conn, security_id, persist=False)
+    before = remaining / qty_now if qty_now > 0 else None
+    result = {
+        "method": method,
+        "qty": quantity_text(qty_now),
+        "unit_before": price_text(before) if before is not None else None,
+        "unit_after": None,
+    }
     state: dict[str, Any] = {"qty": qty_now, "remaining": remaining, "lots": [dict(lot) for lot in lots]}
     skip = set(skip_legs)
     legs = (("known", "buy", known_gross, known_fees), ("target", "sell", solved_gross, solved_fees)) if direction == "buy_first" else (("known", "sell", known_gross, known_fees), ("target", "buy", solved_gross, solved_fees))
     for leg, side, gross, fees in legs:
-        if leg == "known" or leg in skip:
+        if leg in skip:
             continue
+        if side == "sell" and qty > state["qty"]:
+            return result
         _apply_leg(state, side, qty, gross, fees, method)
-    before = remaining / qty_now if qty_now > 0 else None
     after = state["remaining"] / state["qty"] if state["qty"] > 0 else None
-    return {
-        "method": method,
-        "qty": quantity_text(qty_now),
-        "unit_before": price_text(before) if before is not None else None,
-        "unit_after": price_text(after) if after is not None else None,
-    }
+    result["unit_after"] = price_text(after) if after is not None else None
+    return result
 
 
 def plan_skip_legs(conn: sqlite3.Connection, plan_id: int, direction: str, qty: Decimal) -> set[str]:
-    """目标腿若已关联真实成交（数量匹配），其成交已在持仓里，推演不再重复计入；已知腿一律视为已持有。"""
+    """已关联真实成交的腿已经在持仓里，推演时不再重复计入；数量对不上（计划已改数量）的关联不算。"""
     skip: set[str] = set()
     for link in conn.execute(
         "SELECT l.leg, t.quantity AS trade_quantity FROM t_plan_links l JOIN trades t ON t.id = l.trade_id WHERE l.plan_id = ?",
         (plan_id,),
     ).fetchall():
-        if link["leg"] == "target" and decimal(link["trade_quantity"]) == qty:
-            skip.add("target")
+        if decimal(link["trade_quantity"]) == qty:
+            skip.add(link["leg"])
     return skip
 
 
@@ -2599,7 +2603,7 @@ class TradingHandler(BaseHTTPRequestHandler):
                     if edit_plan["security_id"] != security_id or edit_plan["direction"] != direction:
                         raise AppError("股票与方向不可修改")
                     skip_legs = plan_skip_legs(conn, edit_plan_id, direction, qty)
-                solved = solve_round_trip(conn, security, direction, qty, known_gross, target_type, target_value)
+                solved = solve_round_trip(conn, security, direction, qty, known_gross, target_type, target_value, enforce_holdings=not body.get("preview"))
                 # 金额/目标价维度的目标值以取整后的可成交价为准，避免计划里价格与金额对不上
                 stored_target_value = target_value if target_type == "percent" else solved["solved_unit_price"]
                 cost_after = project_cost_after_round_trip(
