@@ -91,7 +91,9 @@ async function request(path, options = {}) {
   const { authRedirect = true, ...rest } = options;
   const config = { credentials: 'same-origin', headers: { 'Content-Type': 'application/json', ...(rest.headers || {}) }, ...rest };
   if (config.body && typeof config.body !== 'string') config.body = JSON.stringify(config.body);
-  const response = await fetch(path, config);
+  let response;
+  try { response = await fetch(path, config); }
+  catch { throw new Error('无法连接服务，请确认服务已启动'); }
   if (response.status === 401 && authRedirect) {
     window.location.reload();
     return new Promise(() => {});
@@ -251,8 +253,8 @@ function plainNumber(value) {
   return n.toFixed(10).replace(/0+$/, '').replace(/\.$/, '');
 }
 
-function pnlClass(value) { return Number(value) >= 0 ? 'positive' : 'negative'; }
-function signedMoney(value, currency = 'CNY') { const n = Number(value); const abs = roundHalfUp3(n); return `${n < 0 && abs > 0 ? '-' : '+'}${absMoney(abs, currency)}`; }
+function pnlClass(value) { const n = Number(value); return n > 0 ? 'positive' : n < 0 ? 'negative' : 'muted'; }
+function signedMoney(value, currency = 'CNY') { const n = Number(value); const abs = roundHalfUp3(n); const sign = n < 0 && abs > 0 ? '-' : n > 0 && abs > 0 ? '+' : ''; return `${sign}${absMoney(abs, currency)}`; }
 function asArray(value, keys = []) {
   if (Array.isArray(value)) return value;
   for (const key of keys) if (Array.isArray(value?.[key])) return value[key];
@@ -350,7 +352,8 @@ async function loadDashboard(options = {}) {
   } catch (error) {
     if (!silent) {
       toast(error.message, true);
-      $('#holdings-container').innerHTML = `<div class="empty-state">暂时无法加载持仓数据。${escapeHtml(error.message)}</div>`;
+      $('#holdings-container').innerHTML = `<div class="empty-state">暂时无法加载持仓数据。${escapeHtml(error.message)}<button class="secondary empty-retry" type="button">重试</button></div>`;
+      $('#holdings-container .empty-retry')?.addEventListener('click', () => loadDashboard());
     }
   } finally {
     if (!silent) {
@@ -517,7 +520,8 @@ function renderOverview(portfolio) {
   holdings.forEach(item => { const currency = item.currency || (item.market === 'hk' ? 'HKD' : 'CNY'); byCurrency[currency] = (byCurrency[currency] || 0) + Number(item.market_value ?? item.value ?? 0); });
   const currencyEntries = Object.entries(byCurrency);
   const totalEl = $('#total-value');
-  if (currencyEntries.length > 1) { totalEl.classList.add('multi'); totalEl.innerHTML = currencyEntries.map(([currency, value]) => `<span>${escapeHtml(currencyLabel(currency))} ${money(value, currency)}</span>`).join(''); }
+  if (!currencyEntries.length) { totalEl.classList.add('multi'); totalEl.innerHTML = `<span>${escapeHtml(currencyLabel('CNY'))} ${money(0, 'CNY')}</span><span>${escapeHtml(currencyLabel('HKD'))} ${money(0, 'HKD')}</span>`; }
+  else if (currencyEntries.length > 1) { totalEl.classList.add('multi'); totalEl.innerHTML = currencyEntries.map(([currency, value]) => `<span>${escapeHtml(currencyLabel(currency))} ${money(value, currency)}</span>`).join(''); }
   else { totalEl.classList.remove('multi'); totalEl.textContent = money(total, currencyEntries[0]?.[0] || 'CNY'); }
   const pnlByCurrency = {};
   holdings.forEach(item => { const currency = item.currency || (item.market === 'hk' ? 'HKD' : 'CNY'); const entry = pnlByCurrency[currency] ||= { realized: 0, unrealized: 0 }; entry.unrealized += Number(item.unrealized_pnl ?? item.floating_pnl ?? 0); });
@@ -534,7 +538,9 @@ function renderOverview(portfolio) {
     const value = items.reduce((sum, item) => sum + Number(item.market_value ?? item.value ?? 0), 0);
     return `<div class="currency-group"><div class="currency-head"><strong>${currency === 'CNY' ? '人民币持仓' : '港币持仓'}</strong><span>持仓金额 ${money(value, currency)}</span></div><div class="table-scroll"><table class="holding-table"><thead><tr><th>股票</th><th>数量</th><th>持仓成本</th><th>最后价格</th><th>持仓金额</th><th>浮动盈亏</th><th>已实现盈亏</th><th>累计收益率</th><th>操作</th></tr></thead><tbody>${items.map(item => holdingRow(item, currency)).join('')}</tbody></table></div></div>`;
   }).join('');
-  $('#holdings-container').innerHTML = html || '<div class="empty-state">还没有持仓，记录第一笔交易后会显示在这里。</div>';
+  $('#holdings-container').innerHTML = html || '<div class="empty-state">还没有持仓，记录第一笔交易后会显示在这里。<button class="primary empty-trade" type="button">记录第一笔交易</button></div>';
+  const emptyTrade = $('#holdings-container .empty-trade');
+  if (emptyTrade) emptyTrade.addEventListener('click', () => navigate('trade'));
   syncHoldingSelection();
   $$('.holding-link').forEach(button => button.addEventListener('click', () => selectChartSecurity(button.dataset.id, button.dataset.name, button.dataset.code, button.dataset.currency)));
   $$('.row-tplan').forEach(button => button.addEventListener('click', () => openTplanModal({ direction: 'buy_first', holding: { security_id: button.dataset.tid, name: button.dataset.name, code: button.dataset.code, exchange: button.dataset.exchange, currency: button.dataset.currency, quantity: button.dataset.qty, average_cost: button.dataset.cost } })));
@@ -1490,7 +1496,10 @@ function renderBoard() {
     ].join('') + '</div></div>';
   }).join('');
   const cards = data.cards || [];
-  $('#board-cards').innerHTML = cards.length ? cards.map(base => boardCardHtml(mergedBoardCard(base))).join('') : '<div class="empty-state">还没有成交记录，记录第一笔交易后这里会显示每只股票的盈亏与趋势。</div>';
+  const emptyBoard = '<div class="empty-state">还没有成交记录，记录第一笔交易后这里会显示每只股票的盈亏与趋势。<button class="primary empty-trade" type="button">记录第一笔交易</button></div>';
+  $('#board-cards').innerHTML = cards.length ? cards.map(base => boardCardHtml(mergedBoardCard(base))).join('') : emptyBoard;
+  const emptyTrade = $('#board-cards .empty-trade');
+  if (emptyTrade) emptyTrade.addEventListener('click', () => navigate('trade'));
   state.boardGeom = {};
   $$('#board-cards .board-card').forEach(article => {
     const card = cards.find(item => item.security_id === article.dataset.sid);
@@ -1528,7 +1537,7 @@ function renderBoardCharts() {
   });
 }
 
-function signedPct(value) { return `${value >= 0 ? '+' : ''}${value.toFixed(2)}%`; }
+function signedPct(value) { const n = Number(value); return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`; }
 
 const BOARD_RANGE_LABELS = { month: '本月', '3m': '3 个月', '6m': '半年', '1y': '1 年', all: '全部' };
 const EXCHANGE_LABELS = { SSE: '沪市', SZSE: '深市', BSE: '北交所', HKEX: '港交所' };
@@ -1609,8 +1618,7 @@ function drawBoardChart(canvas, card, options = {}) {
   ctx.setLineDash([2, 4]);
   for (let i = 0; i < 3; i++) { const yy = top + (plotBottom - top) * i / 2; ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(width - right, yy); ctx.stroke(); ctx.fillText(ticks[i], left - 6, yy); }
   ctx.setLineDash([]);
-  const up = prices[prices.length - 1] >= prices[0];
-  const lineColor = up ? token('--up') : token('--down');
+  const lineColor = token('--teal');
   traceMonotone(ctx, geom.points);
   ctx.lineTo(x(series.length - 1), plotBottom); ctx.lineTo(x(0), plotBottom); ctx.closePath();
   ctx.globalAlpha = 0.12; ctx.fillStyle = lineColor; ctx.fill(); ctx.globalAlpha = 1;
@@ -2537,7 +2545,29 @@ function syncRoute(page) {
   if (location.search) history.replaceState(null, '', url);
 }
 
-function navigate(page) { $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page)); $$('.page').forEach(section => section.classList.toggle('active-page', section.id === `page-${page}`)); const titles = { overview: '持仓总览', board: '盈亏看板', watch: '建仓跟踪', trade: '记录交易', review: '复盘总结' }; $('#page-title').textContent = titles[page] || '持仓总览'; syncRoute(page); $('.top-actions').classList.toggle('hidden', page === 'trade' || page === 'review'); $('#review-tools-bar').classList.toggle('hidden', page !== 'review'); $('#trade-tools-bar').classList.toggle('hidden', page !== 'trade'); if (page === 'overview') drawChart(); if (page === 'review') loadReviews(); if (page === 'board') loadBoard(); if (page === 'watch') loadWatch(); }
+function navigate(page) {
+  $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page));
+  $$('.page').forEach(section => section.classList.toggle('active-page', section.id === `page-${page}`));
+  const titles = { overview: '持仓总览', board: '盈亏看板', watch: '建仓跟踪', trade: '记录交易', review: '复盘总结' };
+  const subs = {
+    overview: '人民币与港币账户 · 数据本地保存',
+    board: '按股票查看浮动盈亏、买卖点与区间',
+    watch: '目标价、跟进记录与建仓',
+    trade: '买入 / 卖出 · 费用自动计算',
+    review: '按企业整理复盘与持仓周期'
+  };
+  $('#page-title').textContent = titles[page] || '持仓总览';
+  const sub = $('#page-sub');
+  if (sub) sub.textContent = subs[page] || '';
+  syncRoute(page);
+  $('.top-actions').classList.toggle('hidden', page === 'trade' || page === 'review');
+  $('#review-tools-bar').classList.toggle('hidden', page !== 'review');
+  $('#trade-tools-bar').classList.toggle('hidden', page !== 'trade');
+  if (page === 'overview') drawChart();
+  if (page === 'review') loadReviews();
+  if (page === 'board') loadBoard();
+  if (page === 'watch') loadWatch();
+}
 
 function openSettings() { openModal('#settings-modal'); renderFeeRules(); }
 
@@ -2740,6 +2770,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindReviewToolbar();
   $('#open-tplan-btn').addEventListener('click', () => openTplanModal());
   $('#open-tplans-btn').addEventListener('click', openTplansModal);
+  $('#quick-trade-btn').addEventListener('click', () => navigate('trade'));
   $('#tplan-close').addEventListener('click', closeTplanModal);
   $('#tplans-close').addEventListener('click', closeTplansModal);
   $('#tplan-view-close').addEventListener('click', closeTplanView);
