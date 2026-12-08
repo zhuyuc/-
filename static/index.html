@@ -4,6 +4,20 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>且听龙吟</title>
+  <script>
+  try {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { r.unregister(); }); });
+    if (window.caches) caches.keys().then(function (keys) { keys.forEach(function (k) { caches.delete(k); }); });
+    setTimeout(function () {
+      var boot = document.getElementById('boot-view');
+      if (boot && !boot.classList.contains('hidden') && !document.documentElement.classList.contains('authed')) {
+        boot.classList.add('hidden');
+        var auth = document.getElementById('auth-view');
+        if (auth) auth.classList.remove('hidden');
+      }
+    }, 12000);
+  } catch (e) {}
+  </script>
   <link rel="stylesheet" href="/static/css/tokens.css">
   <link rel="stylesheet" href="/static/css/base.css">
   <link rel="stylesheet" href="/static/css/layout.css">
@@ -16,10 +30,16 @@
   <link rel="stylesheet" href="/static/css/pages/review.css">
   <link rel="stylesheet" href="/static/css/pages/tplan.css">
   <link rel="stylesheet" href="/static/css/pages/system.css">
+  <link rel="stylesheet" href="/static/css/touch.css">
 </head>
 <body>
   <div id="toast" class="toast" role="status"></div>
-  <section id="auth-view" class="auth-shell">
+  <div id="boot-view" class="boot-view" aria-live="polite">
+    <div class="boot-brand"><span class="auth-logo">龙</span><strong>且听龙吟</strong></div>
+    <div class="boot-spinner" aria-hidden="true"></div>
+    <p class="boot-hint">正在确认登录状态…</p>
+  </div>
+  <section id="auth-view" class="auth-shell hidden">
     <div class="auth-scene">
       <aside class="auth-side" aria-hidden="true">
         <div class="auth-grid"></div>
@@ -82,22 +102,23 @@
         <div class="summary-grid">
           <article class="summary-card summary-hero">
             <div class="summary-hero-head"><span>人民币账户</span><em>CNY</em></div>
-            <span class="summary-hero-label">持仓金额</span>
-            <strong id="hero-cny-value">--</strong>
             <div class="summary-hero-meta">
+              <div><span>总资产</span><strong id="hero-cny-total">--</strong></div>
+              <div><span>持仓金额</span><strong id="hero-cny-value">--</strong></div>
               <div><span>浮动盈亏</span><strong id="hero-cny-pnl">--</strong></div>
               <div><span>可用现金</span><strong id="hero-cny-cash">--</strong></div>
             </div>
-            <div class="cash-card-actions"><button class="text-action" id="cash-manage" type="button">入金 / 出金</button><button class="text-action" id="cash-history" type="button">资金明细</button></div>
+            <div class="cash-card-actions"><button class="text-action cash-manage" type="button" data-currency="CNY">入金 / 出金</button><button class="text-action cash-history" type="button" data-currency="CNY">资金明细</button></div>
           </article>
           <article class="summary-card summary-hero">
             <div class="summary-hero-head"><span>港币账户</span><em>HKD</em></div>
-            <span class="summary-hero-label">持仓金额</span>
-            <strong id="hero-hkd-value">--</strong>
             <div class="summary-hero-meta">
+              <div><span>总资产</span><strong id="hero-hkd-total">--</strong></div>
+              <div><span>持仓金额</span><strong id="hero-hkd-value">--</strong></div>
               <div><span>浮动盈亏</span><strong id="hero-hkd-pnl">--</strong></div>
               <div><span>可用现金</span><strong id="hero-hkd-cash">--</strong></div>
             </div>
+            <div class="cash-card-actions"><button class="text-action cash-manage" type="button" data-currency="HKD">入金 / 出金</button><button class="text-action cash-history" type="button" data-currency="HKD">资金明细</button></div>
           </article>
           <article class="summary-card summary-kpi"><span>累计已实现盈亏</span><strong id="realized-pnl">--</strong><small id="realized-note">已扣除交易费用</small></article>
           <article class="summary-card summary-kpi"><span>浮动盈亏</span><strong id="unrealized-pnl">--</strong><small>不含已实现盈亏</small></article>
@@ -108,7 +129,7 @@
           <div id="holdings-container" class="holdings-stack"><div class="skeleton-view skeleton-holdings" aria-hidden="true"><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div><div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div></div></div>
         </section>
         <section class="panel chart-panel">
-          <div class="panel-head"><div><h2 id="chart-title"></h2></div><div class="range-tabs"><button class="range active" data-range="month">本月</button><button class="range" data-range="3m">3 个月</button><button class="range" data-range="6m">半年</button><button class="range" data-range="1y">1 年</button><button class="range" data-range="all">全部</button></div></div>
+          <div class="panel-head"><div><h2 id="chart-title"></h2></div><div class="range-tabs"><button class="range" data-range="month">本月</button><button class="range active" data-range="3m">3 个月</button><button class="range" data-range="6m">半年</button><button class="range" data-range="1y">1 年</button><button class="range" data-range="all">全部</button></div></div>
           <div class="chart-wrap"><canvas id="price-chart" width="1000" height="280"></canvas><div id="chart-empty" class="chart-empty">当前没有持仓</div><div id="chart-tip" class="chart-tip hidden"></div></div><div class="chart-meta"><span id="chart-cost"></span><span id="chart-latest"></span></div>
         </section>
       </section>
@@ -150,7 +171,7 @@
             <div id="fee-preview" class="preview-funds"></div>
             <div class="preview-pay"><span>实际收付</span><strong id="preview-pay">--</strong></div>
             <div class="preview-after"><span>成交后账户金额</span><span id="preview-after">--</span></div>
-            <div class="preview-after"><span>成交后持仓成本</span><span id="preview-cost">--</span></div>
+            <div class="preview-after"><span>持仓成本（成交前 → 成交后）</span><span id="preview-cost">--</span></div>
             <button class="primary preview-save" type="submit" form="trade-form">保存交易</button>
           </aside>
         </div>
@@ -170,8 +191,8 @@
 
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
     <div class="modal-panel wide">
-      <div class="modal-head"><div><h2 id="settings-modal-title">设置</h2><p>费用规则与成本算法，修改只影响之后保存的交易。</p></div><button id="settings-close" class="modal-close" type="button" aria-label="关闭设置">×</button></div>
-      <div class="modal-body"><div class="fee-actions"><label class="method-control">成本算法<select id="cost-method"><option value="moving_average">移动加权平均</option><option value="fifo">先进先出（FIFO）</option><option value="diluted">摊薄成本（每次卖出后成本下降）</option></select></label><button id="save-settings" class="primary">保存设置</button></div><div class="notice">费用可以设置为 0、固定金额或按成交金额比例。规则会在保存交易时写入该笔成交的费用记录。成本算法只影响已实现与未实现盈亏的分配，不改变成交额和实际费用。</div><div id="fee-rules-container" class="fee-rules-stack"></div></div>
+      <div class="modal-head"><div><h2 id="settings-modal-title">设置</h2><p>费用规则只影响之后保存的交易；成本算法保存后会按当前口径重算全部历史成交。</p></div><button id="settings-close" class="modal-close" type="button" aria-label="关闭设置">×</button></div>
+      <div class="modal-body"><div class="fee-actions"><label class="method-control">成本算法<select id="cost-method"><option value="moving_average">移动加权平均</option><option value="fifo">先进先出（FIFO）</option><option value="diluted">摊薄成本（卖出净额冲减成本）</option></select></label><button id="save-settings" class="primary">保存设置</button></div><div class="notice">费用可以设置为 0、固定金额或按成交金额比例，规则会在保存交易时写入该笔成交的费用记录。移动加权平均与 FIFO 会同时决定持仓成本和已实现盈亏；摊薄成本只改变持仓成本，已实现仍按实际做T现金流计算。总盈亏始终按真实现金流，不受成本算法影响。</div><div id="fee-rules-container" class="fee-rules-stack"></div></div>
     </div>
   </div>
   <div id="audit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="audit-modal-title">
@@ -309,7 +330,7 @@
     <div class="modal-panel">
       <div class="modal-head"><div><h2 id="cash-modal-title">入金 / 出金</h2></div><button id="cash-close" class="modal-close" type="button" aria-label="关闭入金出金">×</button></div>
       <div class="modal-body">
-        <div class="cash-field"><span class="cash-label">币种</span><div class="cash-seg" id="cash-currency-tabs"><button type="button" class="active" data-cash-currency="CNY">人民币</button><button type="button" data-cash-currency="HKD">港币</button></div><select id="cash-currency" class="hidden"><option value="CNY">人民币</option><option value="HKD">港币</option></select></div>
+        <select id="cash-currency" class="hidden"><option value="CNY">人民币</option><option value="HKD">港币</option></select>
         <div class="cash-field"><span class="cash-label">方向</span><div class="cash-seg" id="cash-kind-tabs"><button type="button" class="active" data-cash-kind="deposit">入金</button><button type="button" data-cash-kind="withdraw">出金</button></div><select id="cash-kind" class="hidden"><option value="deposit">入金</option><option value="withdraw">出金</option></select></div>
         <label class="cash-field"><span class="cash-label">金额</span><span class="field-wrap"><input id="cash-amount" type="number" min="0.000001" step="any" placeholder="例如 10000"><span class="field-currency" id="cash-currency-label">人民币</span></span><div class="cash-preview" id="cash-preview"><span id="cash-preview-label">入金后可用</span><strong id="cash-preview-value">--</strong></div></label>
         <label class="cash-field"><span class="cash-label">备注<em>可选</em></span><input id="cash-note" placeholder="可选"></label>
@@ -319,8 +340,8 @@
   </div>
   <div id="cash-history-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cash-history-title">
     <div class="modal-panel">
-      <div class="modal-head"><div><h2 id="cash-history-title">资金流水</h2><p>按币种查看入金、出金与期初结转</p></div><button id="cash-history-close" class="modal-close" type="button" aria-label="关闭资金流水">×</button></div>
-      <div class="modal-body cash-history-body"><div class="cash-tabs" id="cash-tabs"><button type="button" class="cash-tab active" data-cash-tab="CNY"><span>人民币</span><strong id="cash-tab-cny">--</strong><small id="cash-tab-cny-count">0 条记录</small></button><button type="button" class="cash-tab" data-cash-tab="HKD"><span>港币</span><strong id="cash-tab-hkd">--</strong><small id="cash-tab-hkd-count">0 条记录</small></button></div><div class="cash-history-scroll"><div id="cash-history-list" class="cash-history-list"><div class="empty-state">正在加载…</div></div></div></div>
+      <div class="modal-head"><div><h2 id="cash-history-title">资金流水</h2><p id="cash-history-sub">入金、出金与期初结转</p></div><button id="cash-history-close" class="modal-close" type="button" aria-label="关闭资金流水">×</button></div>
+      <div class="modal-body cash-history-body"><div class="cash-history-scroll"><div id="cash-history-list" class="cash-history-list"><div class="empty-state">正在加载…</div></div></div></div>
       <div class="modal-foot cash-history-foot"><span class="cash-history-note">只读的期初结转不计入可用金额</span><div class="cash-history-actions"><button class="secondary" id="cash-history-done" type="button">关闭</button><button class="primary" id="cash-history-add" type="button">＋ 记一笔</button></div></div>
     </div>
   </div>

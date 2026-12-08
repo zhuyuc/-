@@ -9,13 +9,17 @@ function rangeCutoff(range) {
   return local(new Date(head.getFullYear(), head.getMonth(), Math.min(now.getDate(), lastDay)));
 }
 
+function syncChartHoldingMeta(holding, currency) {
+  $('#chart-cost').textContent = holding ? `成本 ${money(Number(holding.average_cost), currency)}` : '';
+  $('#chart-latest').innerHTML = holding ? `最新 ${priceMoney(Number(holding.last_price), currency)}${priceBadge(holding)}` : '';
+}
+
 async function selectChartSecurity(id, name, code, currency) {
   state.chartSecurity = { id, name, code, currency };
   $('#chart-tip').classList.add('hidden');
   $('#chart-title').textContent = `${name} ${code}`;
   const holding = (state.holdings || []).find(item => String(item.security_id ?? item.id) === String(id));
-  $('#chart-cost').textContent = holding ? `成本 ${money(Number(holding.average_cost), currency)}` : '';
-  $('#chart-latest').innerHTML = holding ? `最新 ${priceMoney(Number(holding.last_price), currency)}${priceBadge(holding)}` : '';
+  syncChartHoldingMeta(holding, currency);
   syncHoldingSelection();
   try {
     const data = await request(`/api/prices?security_id=${encodeURIComponent(id)}&range=${encodeURIComponent(state.range)}`);
@@ -69,8 +73,10 @@ function overviewChartCard() {
     .filter(point => Number.isFinite(point.p));
   const holding = (state.holdings || []).find(item => String(item.security_id ?? item.id) === String(security?.id));
   const cost = Number(holding?.average_cost);
+  const cutoff = rangeCutoff(state.range);
   const marks = (state.trades || [])
     .filter(trade => String(trade.security_id) === String(security?.id))
+    .filter(trade => !cutoff || String(trade.trade_date || '') >= cutoff)
     .map(trade => ({
       date: trade.trade_date,
       side: trade.side,
@@ -85,7 +91,7 @@ function overviewChartCard() {
 function overviewChartOptions() {
   const wrap = $('#price-chart').parentElement;
   const style = getComputedStyle(wrap);
-  return { height: Math.max(160, Math.round(wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))), costWithinRange: true };
+  return { height: Math.max(160, Math.round(wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom))) };
 }
 
 function drawChart() {
@@ -112,14 +118,13 @@ function drawBoardChart(canvas, card, options = {}) {
   const width = Math.max(280, Math.round(canvas.getBoundingClientRect().width || (rect.width - 16)));
   const height = options.height || 150;
   const costLabel = options.costLabel || card.cost_label || '成本';
-  const costWithinRange = !!options.costWithinRange;
   canvas.width = width * ratio; canvas.height = height * ratio;
   canvas.style.height = `${height}px`;
   const ctx = canvas.getContext('2d');
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  const rawSeries = card.series || [];
-  const marks = card.marks || [];
+  const rawSeries = (card.series || []).filter(point => Number.isFinite(Number(point.p)));
+  const marks = (card.marks || []).filter(mark => Number.isFinite(Number(mark.unit_price)));
   if (rawSeries.length < 2) { state.boardGeom[card.security_id] = null; return; }
   const maxPoints = Math.max(80, Math.floor((width - 60) / 2));
   let series = rawSeries;
@@ -133,14 +138,14 @@ function drawBoardChart(canvas, card, options = {}) {
   const token = name => rootStyle.getPropertyValue(name).trim();
   const prices = series.map(point => Number(point.p));
   const cost = card.cost_line == null ? null : Number(card.cost_line);
-  const domain = [...prices, ...marks.map(mark => Number(mark.unit_price)), ...(cost == null || costWithinRange ? [] : [cost])].filter(Number.isFinite);
-  const min = Math.min(...domain); const max = Math.max(...domain);
-  const pad = Math.max((max - min) * 0.12, max * 0.01, 0.01);
+  const min = Math.min(...prices); const max = Math.max(...prices);
+  const pad = Math.max((max - min) * 0.08, max * 0.001, 0.01);
   const low = min - pad; const high = max + pad;
-  const costVisible = cost != null && (!costWithinRange || (cost > low && cost < high));
+  const costVisible = cost != null && Number.isFinite(cost);
+  const costPinned = !costVisible ? null : cost < low ? 'bottom' : cost > high ? 'top' : null;
   const top = 22; const right = 12; const bottom = 26;
   const plotBottom = height - bottom;
-  ctx.font = `10px ${token('font-family')}`;
+  ctx.font = `400 11px ${token('--font-sans')}`;
   const ticks = [0, 1, 2].map(i => money(high - (high - low) * i / 2, card.currency));
   const left = Math.max(40, Math.ceil(Math.max(...ticks.map(label => ctx.measureText(label).width))) + 12);
   const x = index => left + (width - left - right) * (index / (series.length - 1));
@@ -152,8 +157,13 @@ function drawBoardChart(canvas, card, options = {}) {
   };
   const geom = state.boardGeom[card.security_id] || (state.boardGeom[card.security_id] = {});
   geom.series = series; geom.marks = marks; geom.currency = card.currency; geom.width = width; geom.height = height; geom.left = left; geom.right = right;
+  geom.low = low; geom.high = high; geom.cost = cost; geom.costPinned = costPinned;
   geom.points = prices.map((value, index) => [x(index), y(value)]);
-  geom.markPoints = marks.map(mark => ({ mark, px: xByDate(mark.date), py: y(Number(mark.unit_price)) }));
+  geom.markPoints = marks.map(mark => {
+    const rawY = y(Number(mark.unit_price));
+    const pinned = rawY < top ? 'top' : rawY > plotBottom ? 'bottom' : null;
+    return { mark, px: xByDate(mark.date), py: pinned === 'top' ? top + 9 : pinned === 'bottom' ? plotBottom - 9 : rawY, pinned };
+  });
   ctx.strokeStyle = token('--line'); ctx.lineWidth = 1; ctx.fillStyle = token('--muted-2'); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
   ctx.setLineDash([2, 4]);
   for (let i = 0; i < 3; i++) { const yy = top + (plotBottom - top) * i / 2; ctx.beginPath(); ctx.moveTo(left, yy); ctx.lineTo(width - right, yy); ctx.stroke(); ctx.fillText(ticks[i], left - 6, yy); }
@@ -162,26 +172,36 @@ function drawBoardChart(canvas, card, options = {}) {
   traceMonotone(ctx, geom.points);
   ctx.lineTo(x(series.length - 1), plotBottom); ctx.lineTo(x(0), plotBottom); ctx.closePath();
   ctx.globalAlpha = 0.12; ctx.fillStyle = lineColor; ctx.fill(); ctx.globalAlpha = 1;
-  if (costVisible) {
+  if (costVisible && !costPinned) {
     ctx.save(); ctx.strokeStyle = token('--muted-2'); ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(left, y(cost)); ctx.lineTo(width - right, y(cost)); ctx.stroke(); ctx.restore();
   }
   traceMonotone(ctx, geom.points); ctx.strokeStyle = lineColor; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `400 10px ${token('--font-sans')}`;
   geom.markPoints.forEach(({ mark, px, py }) => {
     const color = mark.side === 'buy' ? token('--up') : token('--down');
-    ctx.beginPath(); ctx.arc(px, py, 3.4, 0, Math.PI * 2);
-    ctx.fillStyle = color; ctx.fill(); ctx.lineWidth = 1.5; ctx.strokeStyle = token('--panel'); ctx.stroke();
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+    ctx.beginPath(); ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(mark.side === 'buy' ? 'B' : 'S', px, py + 0.5);
   });
+  ctx.font = `400 11px ${token('--font-sans')}`;
   if (costVisible) {
-    const costText = `${money(cost, card.currency)} ${costLabel}`;
-    const costY = Math.min(Math.max(y(cost) - 9, top + 8), plotBottom - 8);
+    const arrow = costPinned === 'top' ? ' ↑' : costPinned === 'bottom' ? ' ↓' : '';
+    const costText = `${money(cost, card.currency)} ${costLabel}${arrow}`;
+    const costY = costPinned === 'top' ? top + 8 : costPinned === 'bottom' ? plotBottom - 8 : Math.min(Math.max(y(cost) - 9, top + 8), plotBottom - 8);
     ctx.fillStyle = token('--panel'); ctx.fillRect(left + 3, costY - 8, ctx.measureText(costText).width + 10, 16);
     ctx.fillStyle = token('--muted-2'); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(costText, left + 8, costY);
   }
   ctx.fillStyle = token('--muted-2'); ctx.textBaseline = 'top';
-  [0, Math.floor((series.length - 1) / 2), series.length - 1].forEach((index, slot) => {
+  const labelIndexes = [...new Set([0, Math.floor((series.length - 1) / 2), series.length - 1])];
+  labelIndexes.forEach((index, slot) => {
     const label = String(series[index].d || '').slice(5);
     if (!label) return;
-    ctx.textAlign = slot === 0 ? 'left' : (slot === 2 ? 'right' : 'center');
+    ctx.textAlign = slot === 0 ? 'left' : (slot === labelIndexes.length - 1 ? 'right' : 'center');
     ctx.fillText(label, x(index), plotBottom + 6);
   });
   if (geom.hover != null && geom.points[geom.hover]) {
@@ -189,36 +209,46 @@ function drawBoardChart(canvas, card, options = {}) {
     ctx.save(); ctx.strokeStyle = token('--border-strong'); ctx.setLineDash([4, 4]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(hx, top); ctx.lineTo(hx, height - bottom); ctx.stroke(); ctx.restore();
     ctx.beginPath(); ctx.arc(hx, hy, 3.5, 0, Math.PI * 2); ctx.fillStyle = lineColor; ctx.fill();
   }
-  if (geom.hoverMark != null) {
-    const point = geom.markPoints[geom.hoverMark];
-    if (point) { ctx.beginPath(); ctx.arc(point.px, point.py, 5, 0, Math.PI * 2); ctx.strokeStyle = token('--panel'); ctx.lineWidth = 2; ctx.stroke(); }
-  }
+  (geom.hoverMarks || []).forEach(index => {
+    const point = geom.markPoints[index];
+    if (point) { ctx.beginPath(); ctx.arc(point.px, point.py, 11, 0, Math.PI * 2); ctx.strokeStyle = token('--ink'); ctx.lineWidth = 1.5; ctx.stroke(); }
+  });
 }
 
 function boardChartHover(canvas, card, event, options = {}) {
   const geom = state.boardGeom[card.security_id];
   if (!geom || !geom.points || geom.points.length < 2) return;
   const rect = canvas.getBoundingClientRect();
-  const mx = event.clientX - rect.left; const my = event.clientY - rect.top;
-  let markIndex = null; let best = 12;
-  geom.markPoints.forEach((point, index) => { const distance = Math.hypot(point.px - mx, point.py - my); if (distance < best) { best = distance; markIndex = index; } });
+  const mx = event.clientX - rect.left;
   const plot = Math.max(geom.width - geom.left - geom.right, 1);
   const seriesIndex = Math.min(geom.series.length - 1, Math.max(0, Math.round((mx - geom.left) / plot * (geom.series.length - 1))));
-  const changed = geom.hover !== (markIndex == null ? seriesIndex : null) || geom.hoverMark !== markIndex;
-  geom.hover = markIndex == null ? seriesIndex : null;
-  geom.hoverMark = markIndex;
+  const anchorX = geom.points[seriesIndex][0]; const anchorY = geom.points[seriesIndex][1];
+  // 同一 x 位置可能同时有收盘点与多笔买卖标记，悬浮时全部列出
+  const markIndexes = geom.markPoints.map((point, index) => (Math.abs(point.px - anchorX) < 0.5 ? index : -1)).filter(index => index >= 0);
+  const changed = geom.hover !== seriesIndex || (geom.hoverMarks || []).join() !== markIndexes.join();
+  geom.hover = seriesIndex;
+  geom.hoverMarks = markIndexes;
   const tip = canvas.parentElement.querySelector('.chart-tip');
   const offX = canvas.offsetLeft; const offY = canvas.offsetTop;
-  if (markIndex != null) {
-    const { mark, px, py } = geom.markPoints[markIndex];
-    tip.textContent = `${mark.date}　${mark.side === 'buy' ? '买入' : '卖出'} ${number(mark.quantity, 4)} 股 @ ${priceMoney(Number(mark.unit_price), geom.currency)} · 费用 ${money(Number(mark.fee ?? 0), geom.currency)}`;
-    tip.style.left = `${Math.min(Math.max(px, 70), geom.width - 70) + offX}px`; tip.style.top = `${py + offY}px`;
-  } else {
-    const point = geom.series[seriesIndex];
-    tip.textContent = `${point.d}　${money(Number(point.p), geom.currency)}`;
-    tip.style.left = `${Math.min(Math.max(geom.points[seriesIndex][0], 52), geom.width - 52) + offX}px`; tip.style.top = `${geom.points[seriesIndex][1] + offY}px`;
-  }
+  const point = geom.series[seriesIndex];
+  const lines = [`${point.d}　收盘 ${money(Number(point.p), geom.currency)}`];
+  markIndexes.forEach(index => {
+    const { mark } = geom.markPoints[index];
+    const datePrefix = mark.date && mark.date !== point.d ? `${mark.date}　` : '';
+    lines.push(`${datePrefix}${mark.side === 'buy' ? '买入' : '卖出'} ${number(mark.quantity, 4)} 股 @ ${priceMoney(Number(mark.unit_price), geom.currency)} · 费用 ${money(Number(mark.fee ?? 0), geom.currency)}`);
+  });
+  tip.innerHTML = lines.map(line => `<div>${escapeHtml(line)}</div>`).join('');
   tip.classList.remove('hidden');
+  tip.classList.remove('below');
+  tip.style.top = `${anchorY + offY}px`;
+  const wrapWidth = canvas.parentElement.clientWidth;
+  const tipWidth = tip.offsetWidth;
+  const half = tipWidth / 2; const margin = 8;
+  const minCenter = half + margin;
+  const maxCenter = Math.max(minCenter, wrapWidth - half - margin);
+  tip.style.left = `${Math.min(Math.max(anchorX + offX, minCenter), maxCenter)}px`;
+  const wrapTop = canvas.parentElement.getBoundingClientRect().top;
+  if (tip.getBoundingClientRect().top < wrapTop + 4) tip.classList.add('below');
   if (changed) drawBoardChart(canvas, card, options);
 }
 

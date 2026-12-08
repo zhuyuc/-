@@ -7,6 +7,21 @@ function syncRoute(page) {
   if (location.search) history.replaceState(null, '', url);
 }
 
+function reportClientError(source, error) {
+  try {
+    const payload = JSON.stringify({
+      source,
+      message: String(error?.message || error || ''),
+      stack: String(error?.stack || ''),
+      url: location.href,
+      ua: navigator.userAgent,
+    });
+    fetch('/api/client-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, keepalive: true }).catch(() => {});
+  } catch { /* ignore */ }
+}
+window.addEventListener('error', event => reportClientError('window', event.error || event.message));
+window.addEventListener('unhandledrejection', event => reportClientError('promise', event.reason));
+
 function navigate(page) {
   $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.page === page));
   $$('.page').forEach(section => section.classList.toggle('active-page', section.id === `page-${page}`));
@@ -26,9 +41,9 @@ function navigate(page) {
   $('#review-tools-bar').classList.toggle('hidden', page !== 'review');
   $('#trade-tools-bar').classList.toggle('hidden', page !== 'trade');
   if (page === 'overview') drawChart();
-  if (page === 'review') loadReviews();
-  if (page === 'board') loadBoard();
-  if (page === 'watch') loadWatch();
+  if (page === 'review') showReview();
+  if (page === 'board') showBoard();
+  if (page === 'watch') showWatch();
 }
 
 
@@ -146,18 +161,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#tplan-calc').addEventListener('click', calcTplan);
   $('#tplan-search').addEventListener('input', event => { state.tplanSearch = event.target.value.trim(); renderTplans(); });
   $$('#tplan-status-tabs button').forEach(button => button.addEventListener('click', () => { state.tplanStatus = button.dataset.tstatus; renderTplans(); }));
-  $('#cash-manage').addEventListener('click', () => openCashModal());
-  $$('#cash-currency-tabs button').forEach(button => button.addEventListener('click', () => { $('#cash-currency').value = button.dataset.cashCurrency; syncCashModalUI(); }));
+  $$('.cash-manage').forEach(button => button.addEventListener('click', () => openCashModal(button.dataset.currency)));
   $$('#cash-kind-tabs button').forEach(button => button.addEventListener('click', () => { $('#cash-kind').value = button.dataset.cashKind; syncCashModalUI(); }));
   $('#cash-amount').addEventListener('input', syncCashModalUI);
-  $$('#cash-tabs .cash-tab').forEach(button => button.addEventListener('click', () => { state.cashTab = button.dataset.cashTab === 'HKD' ? 'HKD' : 'CNY'; renderCashEntries(); }));
   $('#cash-history-add').addEventListener('click', () => { const tab = state.cashTab; closeCashHistory(); openCashModal(tab); });
-  $('#cash-history').addEventListener('click', openCashHistory);
+  $$('.cash-history').forEach(button => button.addEventListener('click', () => openCashHistory(button.dataset.currency)));
   $('#cash-history-close').addEventListener('click', closeCashHistory);
   $('#cash-history-done').addEventListener('click', closeCashHistory);
   $('#cash-close').addEventListener('click', closeCashModal);
   $('#cash-cancel').addEventListener('click', closeCashModal);
   $('#cash-save').addEventListener('click', saveCashEntry);
+  $('#fee-rules-container').addEventListener('input', event => { if (event.target?.id === 'fee-waiver-limit-hk') syncFeeWaiverUsage(); });
   $('#plan-link-close').addEventListener('click', closePlanLinkModal);
   $('#plan-link-skip').addEventListener('click', closePlanLinkModal);
   $('#plan-link-confirm').addEventListener('click', confirmPlanLink);
@@ -171,7 +185,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   bindSecurityCombo({ inputSel: '#security-search', listSel: '#security-results', chipSel: '#selected-security', getState: () => state.selectedSecurity, search: searchSecurities, heldOnly: () => state.side === 'sell', onHolding: selectSecurity, onSecurity: selectSecurity });
   document.addEventListener('mousedown', event => { if (event.target.closest('.security-results') || event.target.closest('.selected-security') || event.target.classList.contains('combo-input')) return; $$('.security-results').forEach(item => item.classList.add('hidden')); });
   $$('#trade-form .direction').forEach(button => button.addEventListener('click', () => { if (button.disabled) return; setTradeSide(button.dataset.side); if ($('#security-search').value.trim()) searchSecurities($('#security-search').value); else if (!$('#security-results').classList.contains('hidden')) openComboByChip('#selected-security'); }));
-  $('#trade-price').addEventListener('input', renderFeePreview); $('#trade-quantity').addEventListener('input', renderFeePreview); $('#trade-form').addEventListener('submit', submitTrade); $('#history-filter').addEventListener('input', event => { state.historyPage = 0; renderTrades(); const value = event.target.value.trim(); window.clearTimeout(openHistoryDropdown.timer); openHistoryDropdown.timer = window.setTimeout(() => openHistoryDropdown(value), 220); });
+  $('#trade-price').addEventListener('input', renderFeePreview); $('#trade-quantity').addEventListener('input', renderFeePreview);
+  $('#trade-date').addEventListener('change', () => { state.feeUsage = {}; state.feeUsagePromises = {}; renderFeePreview(); }); $('#trade-form').addEventListener('submit', submitTrade); $('#history-filter').addEventListener('input', event => { state.historyPage = 0; renderTrades(); const value = event.target.value.trim(); window.clearTimeout(openHistoryDropdown.timer); openHistoryDropdown.timer = window.setTimeout(() => openHistoryDropdown(value), 220); });
   $('#history-filter').addEventListener('focus', () => { if (!$('#history-filter').value.trim()) openHistoryDropdown(''); });
   $('#history-filter').addEventListener('click', () => { if (!$('#history-filter').value.trim()) openHistoryDropdown(''); });
   $('#history-filter').addEventListener('keydown', event => { if (event.key === 'Escape' && !$('#history-results').classList.contains('hidden')) { event.stopPropagation(); $('#history-results').classList.add('hidden'); } }); $$('#history-side-tabs button').forEach(button => button.addEventListener('click', () => { state.historySide = button.dataset.hside || ''; state.historyPage = 0; $$('#history-side-tabs button').forEach(item => item.classList.toggle('active', item === button)); renderTrades(); })); $('#history-prev').addEventListener('click', () => { state.historyPage = Math.max(0, state.historyPage - 1); renderTrades(); }); $('#history-next').addEventListener('click', () => { state.historyPage += 1; renderTrades(); }); $('#save-settings').addEventListener('click', saveSettings);
@@ -201,7 +216,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   chartCanvas.addEventListener('mouseleave', () => {
     const geom = state.boardGeom[`overview-${state.chartSecurity?.id ?? 'none'}`];
-    if (geom) { geom.hover = null; geom.hoverMark = null; }
+    if (geom) { geom.hover = null; geom.hoverMarks = null; }
     chartTip.classList.add('hidden');
     drawChart();
   });
@@ -210,15 +225,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     button.disabled = true;
     markSyncState('正在更新…', false);
     try { await syncPrices(); } catch { /* syncPrices 已给出失败提示 */ }
-    state.board = null; state.boardCache = {}; state.watch = null; state.watchCache = {};
+    invalidateBoard();
+    invalidateWatch();
+    invalidateReviews();
     await loadDashboard();
     if (state.chartSecurity) await selectChartSecurity(state.chartSecurity.id, state.chartSecurity.name, state.chartSecurity.code, state.chartSecurity.currency);
-    if ($('#page-board').classList.contains('active-page')) await loadBoard();
-    if ($('#page-watch').classList.contains('active-page')) await loadWatch();
+    if (isActivePage('board')) await loadBoard();
+    if (isActivePage('watch')) await loadWatch();
+    if (isActivePage('review')) { renderReviewScopeMenu(); renderReviews(); }
     button.disabled = false;
   });
-  window.addEventListener('resize', () => { drawChart(); renderBoardCharts(); });
+  window.addEventListener('resize', () => { syncMobileNavHeight(); drawChart(); renderBoardCharts(); });
+  window.addEventListener('load', syncMobileNavHeight);
+  document.fonts.ready.then(() => { drawChart(); renderBoardCharts(); if (isActivePage('watch')) renderWatch(); });
   window.addEventListener('popstate', () => { if (!document.querySelector('#app-view').classList.contains('hidden')) navigate(routePage()); });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => drawChart());
-  try { const user = await request('/api/me', { authRedirect: false }); showApp(user?.account || user?.user || user); navigate(routePage()); } catch { if (location.search) history.replaceState(null, '', location.pathname); showAuth(); }
+  const bootApp = user => {
+    try {
+      showApp(user);
+      navigate(routePage());
+    } catch (error) {
+      window.__bootError = String(error?.stack || error);
+      reportClientError('boot', error);
+      $('#auth-view')?.classList.add('hidden');
+      $('#app-view')?.classList.remove('hidden');
+      toast('页面初始化异常，请刷新重试', true);
+    }
+  };
+  const authHint = window.__AUTH_HINT__;
+  if (authHint) {
+    bootApp(authHint.account || authHint.user || authHint);
+    return;
+  }
+  let bootUser = null;
+  try {
+    bootUser = await request('/api/me', { authRedirect: false });
+  } catch (error) {
+    reportClientError('me', error);
+    if (location.search) history.replaceState(null, '', location.pathname);
+    showAuth();
+    return;
+  }
+  bootApp(bootUser?.account || bootUser?.user || bootUser);
 });

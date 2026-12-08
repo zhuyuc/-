@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from datetime import date
+from decimal import Decimal
 from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError
@@ -64,6 +65,16 @@ class ApiTests(unittest.TestCase):
             status, _ = self.request("POST", "/api/cash/entries", {"currency": currency, "kind": "deposit", "amount": 10000000})
             self.assertEqual(status, 201)
         return payload
+
+    def waive_all_fees(self):
+        for market in ("A", "HK"):
+            status, data = self.request("GET", f"/api/fees?market={market}")
+            self.assertEqual(status, 200)
+            rules = data["rules"]
+            for rule in rules:
+                rule["waived"] = 1
+            status, _ = self.request("PUT", "/api/fees", {"market": market, "rules": rules})
+            self.assertEqual(status, 200)
 
     def test_account_isolation_and_currency(self):
         self.register("alice")
@@ -354,6 +365,58 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(commission["status"], "not_charged")
         self.assertTrue(any(item["status"] == "charged" for item in buy["fees"]))
 
+    def test_hk_monthly_waiver_limit(self):
+        self.register("hkwaiver")
+        status, data = self.request("GET", "/api/fees?market=HK")
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(float(data["waiver_limit"]), 250000.0, places=3)
+        rules = data["rules"]
+        for rule in rules:
+            if rule["name"] == "经纪佣金":
+                rule.update({"waived": 1, "calc_type": "ratio_min", "rate": "0.0025", "min_fee": "100"})
+        status, _ = self.request("PUT", "/api/fees", {"market": "HK", "rules": rules, "waiver_limit": 250000})
+        self.assertEqual(status, 200)
+
+        def buy(day, qty=10000):
+            return self.request("POST", "/api/trades", {"security_id": "HK:00700", "side": "buy", "quantity": qty, "unit_price": 10, "gross_amount": qty * 10, "trade_date": day})
+
+        def sell(day, qty=10000):
+            return self.request("POST", "/api/trades", {"security_id": "HK:00700", "side": "sell", "quantity": qty, "unit_price": 10, "gross_amount": qty * 10, "trade_date": day})
+
+        def commission(result):
+            return next(item for item in result["fees"] if item["name"] == "经纪佣金")
+
+        status, first = buy("2026-10-05")
+        self.assertEqual(status, 201)
+        self.assertEqual(commission(first)["amount"], "0.000")
+        status, second = sell("2026-10-06")
+        self.assertEqual(status, 201)
+        self.assertEqual(commission(second)["amount"], "0.000")
+        status, third = buy("2026-10-07")
+        self.assertEqual(status, 201)
+        self.assertEqual(commission(third)["amount"], "0.000")  # 跨线交易整笔免收
+        status, fourth = sell("2026-10-08")
+        self.assertEqual(status, 201)
+        self.assertEqual(commission(fourth)["amount"], "250.000")
+        status, usage = self.request("GET", "/api/fees/usage?market=HK&date=2026-10-09")
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(float(usage["used"]), 400000.0, places=3)
+        self.assertAlmostEqual(float(usage["remaining"]), 0.0, places=3)
+        self.assertEqual(usage["year"], "2026")
+        self.assertEqual(usage["year_trades"], 4)
+        self.assertEqual(usage["year_required"], 25)
+        db = next(app.ACCOUNT_DIR.glob("account_*.sqlite3"))
+        conn = sqlite3.connect(db)
+        conn.execute("INSERT INTO fee_trade_baselines(market, year, baseline) VALUES ('HK', '2026', 6)")
+        conn.commit()
+        conn.close()
+        status, usage = self.request("GET", "/api/fees/usage?market=HK&date=2026-10-09")
+        self.assertEqual(status, 200)
+        self.assertEqual(usage["year_trades"], 10)
+        status, next_month = buy("2026-11-02", 1000)
+        self.assertEqual(status, 201)
+        self.assertEqual(commission(next_month)["amount"], "0.000")
+
     def test_t_plan_projects_cost_after_round_trip(self):
         self.register("tcost")
         self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "buy", "quantity": 1000, "unit_price": 10, "gross_amount": 10000, "trade_date": "2026-09-21"})
@@ -525,6 +588,33 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("补录入金", error["error"])
 
+    def test_hk_monthly_fee_is_catched_up_and_idempotent(self):
+        payload = self.register("monthlyfee")
+        db_path = app.ROOT / "data" / "accounts" / f"account_{payload['account']['id']}.sqlite3"
+        with app.managed_connect(db_path) as conn:
+            conn.execute("INSERT INTO settings(key, value) VALUES ('hk_monthly_fee_start', '2027-01'), ('hk_monthly_fee_amount', '25')")
+            hkd_before = app.cash_balance(conn, "HKD")
+            cny_before = app.cash_balance(conn, "CNY")
+            self.assertEqual(app.apply_hk_monthly_fee(conn, "2026-12-31"), [])
+            self.assertEqual(app.apply_hk_monthly_fee(conn, "2027-01-01"), ["2027-01"])
+            self.assertEqual(app.apply_hk_monthly_fee(conn, "2027-01-20"), [])
+            self.assertEqual(app.apply_hk_monthly_fee(conn, "2027-03-02"), ["2027-02", "2027-03"])
+            self.assertEqual(app.apply_hk_monthly_fee(conn, "2027-03-02"), [])
+            self.assertEqual(app.cash_balance(conn, "HKD"), hkd_before - Decimal("75"))
+            self.assertEqual(app.cash_balance(conn, "CNY"), cny_before)
+            entries = conn.execute("SELECT kind, amount, note, created_at FROM cash_entries WHERE kind = 'monthly_fee' ORDER BY created_at").fetchall()
+            self.assertEqual(len(entries), 3)
+            self.assertTrue(all(entry["amount"] == "25.000" for entry in entries))
+            self.assertEqual(entries[0]["note"], "2027年01月港股月费")
+            self.assertTrue(entries[0]["created_at"].startswith("2026-12-31T16:00:00"))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM monthly_fee_charges").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action = 'cash_monthly_fee'").fetchone()[0], 3)
+        status, cash = self.request("GET", "/api/cash")
+        self.assertEqual(status, 200)
+        self.assertEqual(len([entry for entry in cash["entries"] if entry["kind"] == "monthly_fee"]), 3)
+        hkd = next(item for item in cash["accounts"] if item["currency"] == "HKD")
+        self.assertEqual(hkd["balance"], str(hkd_before - Decimal("75")))
+
     def test_t_plan_trade_link_flow(self):
         self.register("linkflow")
         today = date.today().isoformat()
@@ -661,6 +751,44 @@ class ApiTests(unittest.TestCase):
         self.assertIn("t_plan_update", actions)
         self.assertIn("t_plan_unlink", actions)
 
+    def test_t_plan_edit_linked_sell_skips_holding_check(self):
+        self.register("planeditlink")
+        today = date.today().isoformat()
+        status, buy = self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "buy", "quantity": 1000, "unit_price": 10, "gross_amount": 10000, "trade_date": today})
+        self.assertEqual(status, 201)
+        status, solved = self.request("POST", "/api/t-plans/solve", {"security_id": "A:000001", "direction": "sell_first", "quantity": 800, "known_gross": 8800, "target_type": "amount", "target_value": 9.5})
+        self.assertEqual(status, 201)
+        plan_id = solved["plan"]["id"]
+        status, sell = self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "sell", "quantity": 800, "unit_price": 11, "gross_amount": 8800, "trade_date": today})
+        self.assertEqual(status, 201)
+        status, _ = self.request("POST", f"/api/t-plans/{plan_id}/link", {"trade_id": sell["trade"]["id"]})
+        self.assertEqual(status, 200)
+        # 已知卖出已入账；再把剩余持仓卖空，验证编辑不依赖当前可卖数量
+        status, _ = self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "sell", "quantity": 200, "unit_price": 11, "gross_amount": 2200, "trade_date": today})
+        self.assertEqual(status, 201)
+
+        preview_body = {"security_id": "A:000001", "direction": "sell_first", "quantity": 800, "known_gross": 8800, "target_type": "amount", "target_value": 9.4, "plan_id": plan_id, "preview": True}
+        status, preview = self.request("POST", "/api/t-plans/solve", preview_body)
+        self.assertEqual(status, 200)
+        self.assertAlmostEqual(float(preview["plan"]["known_fees"]), float(sell["trade"]["fee_total"]), places=3)
+
+        status, edited = self.request("POST", f"/api/t-plans/{plan_id}/edit", {**preview_body, "preview": False})
+        self.assertEqual(status, 200)
+        self.assertFalse(edited["unlinked"])
+        self.assertEqual(edited["plan"]["quantity"], "800.000")
+        self.assertEqual(edited["plan"]["known_gross"], "8800.000")
+        self.assertEqual(edited["plan"]["solved_unit_price"], "9.400")
+        self.assertEqual([link["leg"] for link in edited["plan"]["links"]], ["known"])
+        self.assertAlmostEqual(float(edited["plan"]["known_fees"]), float(sell["trade"]["fee_total"]), places=3)
+
+        # 改数量会解除已知腿关联，并按当前可卖（0）重新校验
+        status, error = self.request("POST", f"/api/t-plans/{plan_id}/edit", {"quantity": 900, "known_gross": 9900, "target_type": "amount", "target_value": 9.4})
+        self.assertEqual(status, 400)
+        self.assertIn("可卖", error["error"])
+        status, plans = self.request("GET", "/api/t-plans")
+        plan = next(item for item in plans["plans"] if item["id"] == plan_id)
+        self.assertEqual([link["leg"] for link in plan["links"]], ["known"])
+
     def test_t_plan_preview_does_not_persist_and_plan_can_be_deleted(self):
         self.register("tplandel")
         self.request("POST", "/api/trades", {"security_id": "A:000001", "side": "buy", "quantity": 1000, "unit_price": 10, "gross_amount": 10000, "trade_date": "2026-09-21"})
@@ -712,71 +840,143 @@ class ApiTests(unittest.TestCase):
         expected = (float(holding["remaining_cost"]) - sell_net) / 1000
         self.assertAlmostEqual(float(edited["plan"]["cost_after"]), expected, places=3)
 
-    def test_realized_pnl_is_actual_trade_earnings(self):
-        self.register("realearn")
+    def test_cost_method_realized_and_floating(self):
+        self.register("costfloat")
+        self.waive_all_fees()
         buy = lambda sid, qty, price, day: self.request("POST", "/api/trades", {"security_id": sid, "side": "buy", "quantity": qty, "unit_price": price, "gross_amount": qty * price, "trade_date": day})
         sell = lambda sid, qty, price, day: self.request("POST", "/api/trades", {"security_id": sid, "side": "sell", "quantity": qty, "unit_price": price, "gross_amount": qty * price, "trade_date": day})
 
-        def realized_of(sid):
-            status, data = self.request("GET", "/api/trades?limit=500")
-            return round(sum(float(t["realized_pnl"]) for t in data["trades"] if t["security_id"] == sid and t["side"] == "sell"), 3)
-
-        def fees_of(sid, side):
-            status, data = self.request("GET", "/api/trades?limit=500")
-            return [float(t["fee_total"]) for t in data["trades"] if t["security_id"] == sid and t["side"] == side]
-
-        # 先买后卖：底仓低价不参与，只算这一买一卖
-        buy("A:000001", 100, 1.28, "2026-09-30")
-        buy("A:000001", 400, 3.35, "2026-10-22")
-        sell("A:000001", 400, 3.40, "2026-10-23")
-        status, trades = self.request("GET", "/api/trades?limit=500")
-        rows = [t for t in trades["trades"] if t["security_id"] == "A:000001"]
-        t_buy = next(t for t in rows if t["side"] == "buy" and t["quantity"] == "400")
-        t_sell = next(t for t in rows if t["side"] == "sell")
-        expected_t = (1360 - float(t_sell["fee_total"])) - (1340 + float(t_buy["fee_total"]))
-        self.assertAlmostEqual(realized_of("A:000001"), expected_t, places=3)
-
-        # 先卖后买：卖出与随后的买回配对，底仓不动
+        # 规格原例：买 10/20，卖 15，无费用
+        buy("A:000001", 100, 10, "2026-09-21")
+        buy("A:000001", 100, 20, "2026-09-22")
+        sell("A:000001", 100, 15, "2026-09-23")
+        # 先买后卖再做T回补：验证摊薄仍按做T现金流，MA/FIFO 不追溯改写已卖出盈亏
         buy("A:600000", 1000, 10, "2026-09-01")
         sell("A:600000", 100, 11, "2026-10-10")
         buy("A:600000", 100, 10.5, "2026-10-11")
-        sell_fee = fees_of("A:600000", "sell")[0]
-        status, data = self.request("GET", "/api/trades?limit=500")
-        rebuy = next(t for t in data["trades"] if t["security_id"] == "A:600000" and t["side"] == "buy" and t["quantity"] == "100")
-        expected_pair = (1100 - sell_fee) - (1050 + float(rebuy["fee_total"]))
-        self.assertAlmostEqual(realized_of("A:600000"), expected_pair, places=3)
 
-        # 成本口径切换不影响已实现盈亏
-        before = (realized_of("A:000001"), realized_of("A:600000"))
-        for method in ("fifo", "diluted", "moving_average"):
-            self.request("PUT", "/api/settings", {"cost_method": method})
-            self.request("GET", "/api/portfolio")
-            self.assertEqual((realized_of("A:000001"), realized_of("A:600000")), before)
+        def fingerprint(sid):
+            status, data = self.request("GET", "/api/portfolio")
+            item = next(h for h in data["holdings"] if h["security_id"] == sid)
+            return {key: float(item[key]) for key in ("average_cost", "remaining_cost", "market_value", "realized_pnl", "unrealized_pnl", "total_pnl")}
 
-        # 总盈亏与累计收益率按真实现金流：市值 + 卖出净额 − 买入总成本
+        expected = {
+            "moving_average": {
+                "A:000001": {"average_cost": 15.0, "remaining_cost": 1500.0, "realized_pnl": 0.0, "unrealized_pnl": 0.0, "total_pnl": 0.0},
+                "A:600000": {"average_cost": 10.05, "remaining_cost": 10050.0, "realized_pnl": 100.0, "unrealized_pnl": 450.0, "total_pnl": 550.0},
+            },
+            "fifo": {
+                "A:000001": {"average_cost": 20.0, "remaining_cost": 2000.0, "realized_pnl": 500.0, "unrealized_pnl": -500.0, "total_pnl": 0.0},
+                "A:600000": {"average_cost": 10.05, "remaining_cost": 10050.0, "realized_pnl": 100.0, "unrealized_pnl": 450.0, "total_pnl": 550.0},
+            },
+            "diluted": {
+                "A:000001": {"average_cost": 15.0, "remaining_cost": 1500.0, "realized_pnl": -500.0, "unrealized_pnl": 500.0, "total_pnl": 0.0},
+                "A:600000": {"average_cost": 9.95, "remaining_cost": 9950.0, "realized_pnl": 50.0, "unrealized_pnl": 500.0, "total_pnl": 550.0},
+            },
+        }
+
+        for method, cases in expected.items():
+            status, _ = self.request("PUT", "/api/settings", {"cost_method": method})
+            self.assertEqual(status, 200)
+            for sid, want in cases.items():
+                got = fingerprint(sid)
+                for key, value in want.items():
+                    self.assertAlmostEqual(got[key], value, places=3, msg=f"{method} {sid} {key}")
+                self.assertAlmostEqual(got["realized_pnl"] + got["unrealized_pnl"], got["total_pnl"], places=3)
+                if method in ("moving_average", "fifo"):
+                    self.assertAlmostEqual(got["market_value"] - got["remaining_cost"], got["unrealized_pnl"], places=3)
+            status, board = self.request("GET", "/api/board")
+            for sid, want in cases.items():
+                card = next(c for c in board["cards"] if c["security_id"] == sid)
+                self.assertAlmostEqual(float(card["realized"]), want["realized_pnl"], places=3)
+                self.assertAlmostEqual(float(card["unrealized"]), want["unrealized_pnl"], places=3)
+                self.assertAlmostEqual(float(card["total_pnl"]), want["total_pnl"], places=3)
+
+        # 交易预览使用批次数据：FIFO 的剩余批次数量/成本必须与持仓一致
+        self.request("PUT", "/api/settings", {"cost_method": "fifo"})
         status, portfolio = self.request("GET", "/api/portfolio")
-        holding = next(item for item in portfolio["holdings"] if item["security_id"] == "A:000001")
+        for item in portfolio["holdings"]:
+            self.assertAlmostEqual(sum(float(lot["quantity"]) for lot in item["lots"]), float(item["quantity"]), places=6)
+            self.assertAlmostEqual(sum(float(lot["cost"]) for lot in item["lots"]), float(item["remaining_cost"]), delta=0.002)
+
+        # 清仓即结算：清仓买入是新一轮建仓，摊薄口径旧行为不变
+        self.request("PUT", "/api/settings", {"cost_method": "diluted"})
+        sell("A:000001", 100, 15, "2026-09-24")
+        def realized_of(sid):
+            status, data = self.request("GET", "/api/trades?limit=500")
+            return round(sum(float(t["realized_pnl"]) for t in data["trades"] if t["security_id"] == sid and t["side"] == "sell"), 3)
+        self.assertAlmostEqual(realized_of("A:000001"), 0.0, places=3)
+        buy("A:000001", 100, 5, "2026-09-25")
+        self.assertAlmostEqual(realized_of("A:000001"), 0.0, places=3)
+
+        status, portfolio = self.request("GET", "/api/portfolio")
+        status, data = self.request("GET", "/api/trades?limit=500")
+        by_currency = {}
+        for trade in data["trades"]:
+            if trade["side"] == "sell":
+                by_currency[trade["currency"]] = by_currency.get(trade["currency"], 0.0) + float(trade["realized_pnl"])
+        for currency, value in by_currency.items():
+            self.assertAlmostEqual(float(portfolio["realized"][currency]), value, places=3)
+
+    def test_cost_method_realized_with_fees(self):
+        self.register("realfee")
+        buy = lambda sid, qty, price, day: self.request("POST", "/api/trades", {"security_id": sid, "side": "buy", "quantity": qty, "unit_price": price, "gross_amount": qty * price, "trade_date": day})
+        sell = lambda sid, qty, price, day: self.request("POST", "/api/trades", {"security_id": sid, "side": "sell", "quantity": qty, "unit_price": price, "gross_amount": qty * price, "trade_date": day})
+        buy("A:000001", 100, 1.28, "2026-09-30")
+        buy("A:000001", 400, 3.35, "2026-10-22")
+        sell("A:000001", 400, 3.40, "2026-10-23")
+
         status, data = self.request("GET", "/api/trades?limit=500")
         rows = [t for t in data["trades"] if t["security_id"] == "A:000001"]
-        cash = sum((float(t["gross_amount"]) - float(t["fee_total"])) if t["side"] == "sell" else -(float(t["gross_amount"]) + float(t["fee_total"])) for t in rows)
-        self.assertAlmostEqual(float(holding["total_pnl"]), float(holding["market_value"]) + cash, places=3)
-        self.assertAlmostEqual(float(portfolio["realized"]["CNY"]), realized_of("A:000001") + realized_of("A:600000"), places=3)
-        for item in portfolio["holdings"]:
-            self.assertAlmostEqual(float(item["unrealized_pnl"]) + float(item["realized_pnl"]), float(item["total_pnl"]), places=3)
-        self.assertAlmostEqual(float(portfolio["total_pnl"]["CNY"]), sum(float(item["total_pnl"]) for item in portfolio["holdings"]), places=3)
-        status, board = self.request("GET", "/api/board")
-        card = next(item for item in board["cards"] if item["security_id"] == "A:000001")
-        self.assertEqual(card["total_pnl"], holding["total_pnl"])
+        b1 = next(t for t in rows if t["side"] == "buy" and t["quantity"] == "100")
+        b2 = next(t for t in rows if t["side"] == "buy" and t["quantity"] == "400")
+        sold = next(t for t in rows if t["side"] == "sell")
+        cost1 = float(b1["gross_amount"]) + float(b1["fee_total"])
+        cost2 = float(b2["gross_amount"]) + float(b2["fee_total"])
+        net = float(sold["gross_amount"]) - float(sold["fee_total"])
+        expected = {
+            "moving_average": net - 400 * (cost1 + cost2) / 500,
+            "fifo": net - (cost1 + 300 * cost2 / 400),
+            "diluted": net - cost2,
+        }
+        totals = {}
+        for method, value in expected.items():
+            self.request("PUT", "/api/settings", {"cost_method": method})
+            status, data = self.request("GET", "/api/trades?limit=500")
+            realized = sum(float(t["realized_pnl"]) for t in data["trades"] if t["security_id"] == "A:000001" and t["side"] == "sell")
+            self.assertAlmostEqual(realized, value, delta=0.001)
+            status, portfolio = self.request("GET", "/api/portfolio")
+            holding = next(h for h in portfolio["holdings"] if h["security_id"] == "A:000001")
+            totals[method] = float(holding["total_pnl"])
+            self.assertAlmostEqual(float(holding["realized_pnl"]) + float(holding["unrealized_pnl"]), float(holding["total_pnl"]), delta=0.002)
+            if method in ("moving_average", "fifo"):
+                self.assertAlmostEqual(float(holding["unrealized_pnl"]), float(holding["market_value"]) - float(holding["remaining_cost"]), delta=0.002)
+        self.assertAlmostEqual(totals["moving_average"], totals["fifo"], places=3)
+        self.assertAlmostEqual(totals["moving_average"], totals["diluted"], places=3)
 
-        # 清仓即结算：清仓后的买入是新一轮建仓，不与清仓卖出配对；已清仓的盈亏仍计入累计
-        sell("A:000001", 100, 3.5, "2026-10-24")
-        cleared = realized_of("A:000001")
-        buy("A:000001", 100, 5, "2026-10-25")
-        self.assertAlmostEqual(realized_of("A:000001"), cleared, places=3)
-        sell("A:600000", 1000, 12, "2026-10-26")
-        status, portfolio = self.request("GET", "/api/portfolio")
-        self.assertNotIn("A:600000", [item["security_id"] for item in portfolio["holdings"]])
-        self.assertAlmostEqual(float(portfolio["realized"]["CNY"]), realized_of("A:000001") + realized_of("A:600000"), places=3)
+    def test_migration_recomputes_existing_realized(self):
+        self.register("migrate9")
+        self.waive_all_fees()
+        for body in (
+            {"security_id": "A:000001", "side": "buy", "quantity": 100, "unit_price": 10, "gross_amount": 1000, "trade_date": "2026-09-21"},
+            {"security_id": "A:000001", "side": "buy", "quantity": 100, "unit_price": 20, "gross_amount": 2000, "trade_date": "2026-09-22"},
+            {"security_id": "A:000001", "side": "sell", "quantity": 100, "unit_price": 15, "gross_amount": 1500, "trade_date": "2026-09-23"},
+        ):
+            status, _ = self.request("POST", "/api/trades", body)
+            self.assertEqual(status, 201)
+        db = next(app.ACCOUNT_DIR.glob("account_*.sqlite3"))
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE trades SET realized_pnl = '9.999' WHERE side = 'sell'")
+        conn.execute("DELETE FROM schema_version WHERE version >= 9")
+        conn.commit()
+        conn.close()
+        app.init_account(db)
+        conn = sqlite3.connect(db)
+        version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        realized = conn.execute("SELECT realized_pnl FROM trades WHERE side = 'sell'").fetchone()[0]
+        conn.close()
+        self.assertEqual(version, app.SCHEMA_VERSION)
+        self.assertAlmostEqual(float(realized), 0.0, places=3)
 
     def test_t_plan_live_cost_and_rate_precision(self):
         self.register("livecost")

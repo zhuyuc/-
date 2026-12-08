@@ -75,13 +75,20 @@ def snapshot_account(db_path: Path, today: str) -> None:
 def main() -> None:
     explicit = "--today" in sys.argv
     today = sys.argv[sys.argv.index("--today") + 1] if explicit else app.market_today().isoformat()
+    with app.managed_connect(app.INDEX_DB) as conn:
+        accounts = conn.execute("SELECT username, db_path FROM accounts ORDER BY id").fetchall()
+    for account in accounts:
+        db_path = app.ROOT / account["db_path"]
+        with app.managed_connect(db_path) as conn:
+            app.run_migrations(conn)
+            charged = app.apply_hk_monthly_fee(conn, today)
+        if charged:
+            log(f"账号 {account['username']} 港币月费入账：{'、'.join(charged)}")
     if not explicit:
         now = datetime.now(MARKET_TZ)
         if now.hour * 60 + now.minute < 16 * 60 + 30:
             log(f"补跑触发但未到 16:30，跳过 {today}")
             return
-    with app.managed_connect(app.INDEX_DB) as conn:
-        accounts = conn.execute("SELECT username, db_path FROM accounts ORDER BY id").fetchall()
     for account in accounts:
         log(f"账号 {account['username']} 核对 {today}")
         snapshot_account(app.ROOT / account["db_path"], today)

@@ -1,14 +1,47 @@
 /* js/pages/board.js — Quiet Terminal v2 | split from app.js [(1461, 1567)] */
+function fetchBoard(range = state.boardRange) {
+  if (state.boardPromises[range]) return state.boardPromises[range];
+  const version = state.boardVersion;
+  const p = request(`/api/board?range=${encodeURIComponent(range)}`)
+    .then(data => {
+      if (version !== state.boardVersion) return data;
+      state.boardCache[range] = data;
+      if (range === state.boardRange) { state.board = data; state.boardAt = Date.now(); }
+      return data;
+    })
+    .finally(() => { if (state.boardPromises[range] === p) delete state.boardPromises[range]; });
+  state.boardPromises[range] = p;
+  return p;
+}
+
 async function loadBoard() {
   const wrap = $('#board-cards');
   if (!state.board) wrap.innerHTML = skeletonBoardCards(2, 3);
+  state.boardVersion++;
+  state.boardPromises = {};
   try {
-    const base = await request(`/api/board?range=${encodeURIComponent(state.boardRange)}`);
-    state.boardCache = { [state.boardRange]: base };
-    state.board = base;
+    await fetchBoard(state.boardRange);
     renderBoard();
   } catch (error) {
     wrap.innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function showBoard() {
+  if (!state.board) {
+    const pending = state.boardPromises[state.boardRange];
+    if (pending) {
+      const wrap = $('#board-cards');
+      wrap.innerHTML = skeletonBoardCards(2, 3);
+      pending.then(() => { if (isActivePage('board')) renderBoard(); }).catch(() => loadBoard());
+    } else {
+      loadBoard();
+    }
+    return;
+  }
+  renderBoard();
+  if (Date.now() - state.boardAt > MENU_CACHE_TTL) {
+    fetchBoard(state.boardRange).then(() => { if (isActivePage('board')) renderBoard(); }).catch(() => {});
   }
 }
 
@@ -53,7 +86,7 @@ function bindBoardCard(article, card) {
   if (!canvas) return;
   drawBoardChart(canvas, card);
   canvas.addEventListener('mousemove', event => boardChartHover(canvas, card, event));
-  canvas.addEventListener('mouseleave', () => { const geom = state.boardGeom[card.security_id]; if (geom) { geom.hover = null; geom.hoverMark = null; } canvas.parentElement.querySelector('.chart-tip').classList.add('hidden'); drawBoardChart(canvas, card); });
+  canvas.addEventListener('mouseleave', () => { const geom = state.boardGeom[card.security_id]; if (geom) { geom.hover = null; geom.hoverMarks = null; } canvas.parentElement.querySelector('.chart-tip').classList.add('hidden'); drawBoardChart(canvas, card); });
   article.querySelectorAll('.board-card-ranges .board-range').forEach(button => button.addEventListener('click', async () => {
     const range = button.dataset.brange;
     if (state.boardCardRange[card.security_id] === range) return;

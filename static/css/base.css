@@ -2,7 +2,9 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink)}
 small{font-size:var(--fs-xs)}
-button,input,select{font:inherit}
+button,input,select,textarea{font:inherit}
+strong{font-weight:var(--font-weight-medium)}
+h1,h2,h3,h4{font-weight:var(--font-weight-medium)}
 button{cursor:pointer}
 .hidden{display:none!important}
 .muted{color:var(--muted)}
@@ -17,7 +19,8 @@ button{cursor:pointer}
 .field-error{display:block;color:var(--red);font-size:var(--fs-xs);margin-top:4px}
 @media (max-width:620px){input,select,textarea{font-size:16px!important}}
 html,body{background:var(--qt-bg);color:var(--qt-text)}
-body{font-family:"Noto Sans SC","Source Han Sans SC","Microsoft YaHei",system-ui,sans-serif;font-size:13px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+body{font-family:var(--font-sans);font-size:13px;font-weight:var(--font-weight-regular);line-height:1.5;letter-spacing:0;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.rte-editor strong,.rte-editor b{font-weight:700}
 .positive{color:var(--qt-up)!important}
 .negative{color:var(--qt-down)!important}
 .refreshing{opacity:.45}

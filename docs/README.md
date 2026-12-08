@@ -26,4 +26,4 @@ Get-ChildItem static/js -Recurse -Filter *.js | ForEach-Object { node --check $_
 python -m py_compile app.py
 ```
 
-测试覆盖本地账号隔离、CNY/HKD 自动币种、证券搜索、交易费用、卖出数量校验、移动加权平均与 FIFO、静态页面和费用接口。
+测试覆盖本地账号隔离、CNY/HKD 自动币种、证券搜索、交易费用、卖出数量校验、移动加权平均/FIFO/摊薄的持仓成本与已实现/浮动盈亏口径、静态页面和费用接口。

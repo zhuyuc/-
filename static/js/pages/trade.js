@@ -243,10 +243,33 @@ function renderFeePreview() {
   const loadedRules = state.feeRules[market] || [];
   const wantMarket = feeMarket && loadedRules.some(rule => rule.market === feeMarket) ? feeMarket : (market === 'a' ? 'SH' : feeMarket);
   const rules = loadedRules.filter(rule => rule.enabled !== 0 && (!wantMarket || rule.market === wantMarket) && (!rule.side || rule.side === side));
+  const group = market === 'hk' ? 'HK' : 'A';
+  const tradeDate = $('#trade-date')?.value || '';
+  if (tradeDate) ensureFeeUsage(group, tradeDate);
+  const usage = state.feeUsage[group];
+  const waiverLimit = Number(state.feeWaiverLimits?.[market] ?? usage?.limit ?? 0);
+  const monthlyUsed = usage && usage.date === tradeDate ? Number(usage.used) : 0;
+  const withinQuota = waiverLimit <= 0 || monthlyUsed < waiverLimit;
   let total = 0;
-  const lines = rules.map(rule => { const fee = calculateFee(rule, amount); total += fee; return { name: rule.name || rule.fee_name || '费用', fee }; });
+  const lines = rules.map(rule => {
+    let fee = 0; let note = '';
+    const quotaApplies = !rule.included && !['zero', 'none', 'included'].includes(rule.calc_type || rule.type);
+    if (rule.waived) {
+      if (withinQuota) {
+        fee = 0;
+        if (quotaApplies && waiverLimit > 0 && monthlyUsed + amount > waiverLimit) note = '跨线交易免收';
+      } else {
+        fee = calculateRuleFee(rule, amount);
+        if (quotaApplies && fee > 0) note = '超出月额度';
+      }
+    } else {
+      fee = calculateRuleFee(rule, amount);
+    }
+    total += fee;
+    return { name: rule.name || rule.fee_name || '费用', fee, note };
+  });
   state.tradeFeeTotal = total;
-  if (funds) funds.innerHTML = `<div class="fee-line amount"><span>成交金额</span><span>${money(amount, currency)}</span></div>${lines.map(line => `<div class="fee-line"><span>${escapeHtml(line.name)}</span><span>${money(line.fee, currency)}</span></div>`).join('')}<div class="fee-line total"><span>费用合计</span><span>${money(total, currency)}</span></div>`;
+  if (funds) funds.innerHTML = `<div class="fee-line amount"><span>成交金额</span><span>${money(amount, currency)}</span></div>${lines.map(line => `<div class="fee-line"><span>${escapeHtml(line.name)}${line.note ? ` <small class="fee-note">${line.note}</small>` : ''}</span><span>${money(line.fee, currency)}</span></div>`).join('')}<div class="fee-line total"><span>费用合计</span><span>${money(total, currency)}</span></div>`;
   if (payEl) payEl.textContent = side === 'buy' ? `-${absMoney(amount + total, currency)}` : `+${absMoney(amount - total, currency)}`;
   const available = Number(state.cash?.[currency] || 0);
   const afterCash = side === 'buy' ? available - (amount + total) : available + (amount - total);
@@ -261,13 +284,51 @@ function renderFeePreview() {
     if (nextQty > 0) afterCost = (heldQty * heldCost + amount + total) / nextQty;
   } else {
     const nextQty = heldQty - qty;
-    if (nextQty > 0) afterCost = state.costMethod === 'diluted' ? (heldQty * heldCost - (amount - total)) / nextQty : heldCost;
+    if (nextQty > 0) {
+      if (state.costMethod === 'fifo') {
+        let left = qty; let allocated = 0;
+        for (const lot of holding?.lots || []) {
+          const lotQty = Number(lot.quantity || 0);
+          const take = Math.min(left, lotQty);
+          if (take > 0) { allocated += take * (Number(lot.cost || 0) / lotQty); left -= take; }
+          if (left <= 0) break;
+        }
+        afterCost = left > 0 ? null : (Number(holding?.remaining_cost || 0) - allocated) / nextQty;
+      } else if (state.costMethod === 'diluted') {
+        afterCost = (heldQty * heldCost - (amount - total)) / nextQty;
+      } else {
+        afterCost = heldCost;
+      }
+    }
   }
-  if (costEl) costEl.textContent = afterCost == null ? '--' : money(afterCost, currency);
+  if (costEl) {
+    const beforeText = holding && heldQty > 0 ? money(heldCost, currency) : '无持仓';
+    const afterText = afterCost == null ? (side === 'sell' && heldQty > 0 && qty === heldQty ? '已清仓' : '--') : money(afterCost, currency);
+    costEl.textContent = `${beforeText} → ${afterText}`;
+  }
 }
 
-function calculateFee(rule, amount) {
-  if (rule.waived) return 0;
+function ensureFeeUsage(group, date) {
+  if (!date) return;
+  const keyName = group === 'HK' ? 'hk' : 'a';
+  if (!(Number(state.feeWaiverLimits?.[keyName] || 0) > 0)) return;
+  if (state.feeUsage[group]?.date === date) return;
+  const key = `${group}:${date}`;
+  if (state.feeUsagePromises[key]) return;
+  state.feeUsagePromises[key] = request(`/api/fees/usage?market=${encodeURIComponent(group)}&date=${encodeURIComponent(date)}`)
+    .then(data => {
+      state.feeUsage[group] = {
+        date, limit: Number(data.limit || 0), used: Number(data.used || 0),
+        yearTrades: Number(data.year_trades || 0), yearRequired: Number(data.year_required || 0),
+      };
+      state.feeWaiverLimits[keyName] = Number(data.limit || 0);
+      if (state.selectedSecurity) renderFeePreview();
+    })
+    .catch(() => {})
+    .finally(() => { delete state.feeUsagePromises[key]; });
+}
+
+function calculateRuleFee(rule, amount) {
   const type = rule.calc_type || rule.type || (Number(rule.rate) ? 'ratio' : 'fixed');
   if (rule.included || type === 'included' || type === 'zero' || type === 'none') return 0;
   let fee;
@@ -429,14 +490,17 @@ async function submitTrade(event) {
   try {
     const result = await request('/api/trades', { method: 'POST', body });
     toast('交易已保存');
+    state.feeUsage = {}; state.feeUsagePromises = {};
     formEl.reset(); $('#trade-date').value = today; $('#trade-side').value = 'buy'; state.side = 'buy'; $$('.direction').forEach(button => button.classList.toggle('active', button.dataset.side === 'buy')); clearSecurity();
+    invalidateBoard();
+    invalidateWatch();
     await loadDashboard();
     navigate('overview');
     if (result?.plan_candidates?.length) openPlanLinkModal(result.plan_candidates);
   } catch (error) { toast(error.message, true); }
 }
 
-async function deleteTrade(id) { if (!await confirmDialog('作废后这笔交易不再计入持仓与盈亏，原始记录保留。确认作废？', '作废交易')) return; try { await request(`/api/trades/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('交易已作废'); await loadDashboard(); if (!$('#history-modal').classList.contains('hidden')) await loadHistory(); } catch (error) { toast(error.message, true); } }
+async function deleteTrade(id) { if (!await confirmDialog('作废后这笔交易不再计入持仓与盈亏，原始记录保留。确认作废？', '作废交易')) return; try { await request(`/api/trades/${encodeURIComponent(id)}`, { method: 'DELETE' }); toast('交易已作废'); state.feeUsage = {}; state.feeUsagePromises = {}; invalidateBoard(); invalidateWatch(); await loadDashboard(); if (!$('#history-modal').classList.contains('hidden')) await loadHistory(); } catch (error) { toast(error.message, true); } }
 
 async function openHistory() {
   state.historyPage = 0;

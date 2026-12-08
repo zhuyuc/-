@@ -1,14 +1,47 @@
 /* js/pages/watch.js — Quiet Terminal v2 | split from app.js [(1685, 1955)] */
+function fetchWatch(range = state.watchRange) {
+  if (state.watchPromises[range]) return state.watchPromises[range];
+  const version = state.watchVersion;
+  const p = request(`/api/watch?range=${encodeURIComponent(range)}`)
+    .then(data => {
+      if (version !== state.watchVersion) return data;
+      state.watchCache[range] = data;
+      if (range === state.watchRange) { state.watch = data; state.watchAt = Date.now(); }
+      return data;
+    })
+    .finally(() => { if (state.watchPromises[range] === p) delete state.watchPromises[range]; });
+  state.watchPromises[range] = p;
+  return p;
+}
+
 async function loadWatch() {
   const wrap = $('#watch-cards');
   if (!state.watch) wrap.innerHTML = skeletonBoardCards(2, 4);
+  state.watchVersion++;
+  state.watchPromises = {};
   try {
-    const base = await request(`/api/watch?range=${encodeURIComponent(state.watchRange)}`);
-    state.watchCache = { [state.watchRange]: base };
-    state.watch = base;
+    await fetchWatch(state.watchRange);
     renderWatch();
   } catch (error) {
     wrap.innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function showWatch() {
+  if (!state.watch) {
+    const pending = state.watchPromises[state.watchRange];
+    if (pending) {
+      const wrap = $('#watch-cards');
+      wrap.innerHTML = skeletonBoardCards(2, 4);
+      pending.then(() => { if (isActivePage('watch')) renderWatch(); }).catch(() => loadWatch());
+    } else {
+      loadWatch();
+    }
+    return;
+  }
+  renderWatch();
+  if (Date.now() - state.watchAt > MENU_CACHE_TTL) {
+    fetchWatch(state.watchRange).then(() => { if (isActivePage('watch')) renderWatch(); }).catch(() => {});
   }
 }
 
@@ -62,7 +95,7 @@ function renderWatch() {
     const chartCard = { security_id: `watch-${item.id}`, currency: item.currency, series: item.series || [], marks: [], cost_line: item.target_price == null ? null : Number(item.target_price), cost_label: '目标价' };
     drawBoardChart(canvas, chartCard);
     canvas.addEventListener('mousemove', event => boardChartHover(canvas, chartCard, event));
-    canvas.addEventListener('mouseleave', () => { const geom = state.boardGeom[chartCard.security_id]; if (geom) { geom.hover = null; geom.hoverMark = null; } canvas.parentElement.querySelector('.chart-tip').classList.add('hidden'); drawBoardChart(canvas, chartCard); });
+    canvas.addEventListener('mouseleave', () => { const geom = state.boardGeom[chartCard.security_id]; if (geom) { geom.hover = null; geom.hoverMarks = null; } canvas.parentElement.querySelector('.chart-tip').classList.add('hidden'); drawBoardChart(canvas, chartCard); });
   });
   $$('#watch-cards .board-card-ranges .board-range').forEach(button => button.addEventListener('click', async () => {
     const cardEl = button.closest('.board-card');

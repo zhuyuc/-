@@ -20,6 +20,8 @@ function renderOverview(portfolio) {
     const value = Number(byCurrency[currency] || 0);
     const pnl = Number(pnlByCurrency[currency]?.unrealized || 0);
     const cash = Number(state.cash?.[currency] || 0);
+    const totalEl = $(`#hero-${key}-total`);
+    if (totalEl) totalEl.textContent = state.cashInitialized ? money(value + cash, currency) : '--';
     const valueEl = $(`#hero-${key}-value`);
     if (valueEl) valueEl.textContent = money(value, currency);
     const pnlEl = $(`#hero-${key}-pnl`);
@@ -46,7 +48,12 @@ function renderOverview(portfolio) {
   if (!held.length) { state.chartSecurity = null; state.chartPrices = []; $('#chart-title').textContent = ''; $('#chart-cost').textContent = ''; $('#chart-latest').textContent = ''; drawChart(); return; }
   const active = state.chartSecurity && held.find(item => item.id === state.chartSecurity.id);
   if (!active) { const pick = held.reduce((a, b) => (b.value > a.value ? b : a)); selectChartSecurity(pick.id, pick.name, pick.code, pick.currency); }
-  if (state.board && $('#page-board').classList.contains('active-page')) loadBoard();
+  if (active) {
+    const holding = holdings.find(item => String(item.security_id ?? item.id) === String(state.chartSecurity.id));
+    syncChartHoldingMeta(holding, holding?.currency || state.chartSecurity.currency);
+    if (isActivePage('overview')) drawChart();
+  }
+  if (isActivePage('board')) showBoard();
 }
 
 function holdingRow(item, currency) {

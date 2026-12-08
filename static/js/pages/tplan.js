@@ -55,7 +55,8 @@ function updateTplanAmount() {
   if (!el) return;
   const qty = Number($('#tplan-quantity')?.value || 0);
   const price = Number($('#tplan-known-price')?.value || 0);
-  el.innerHTML = qty > 0 && price > 0 ? `成交金额 <strong>${money(roundHalfUp3(qty * price), tplanCurrency())}</strong>（不含费用）` : '成交金额 --（不含费用）';
+  const amount = state.tplanEditKnownGross != null ? state.tplanEditKnownGross : qty * price;
+  el.innerHTML = qty > 0 && amount > 0 ? `成交金额 <strong>${money(roundHalfUp3(amount), tplanCurrency())}</strong>（不含费用）` : '成交金额 --（不含费用）';
 }
 
 function markTplanStale() {
@@ -69,10 +70,20 @@ function markTplanStale() {
   if (!$('#tplan-stale')) result.insertAdjacentHTML('afterbegin', '<div id="tplan-stale" class="tplan-stale">参数已修改，请重新计算</div>');
 }
 
+function resetTplanLocks() {
+  $('#tplan-quantity').disabled = false;
+  $('#tplan-known-price').disabled = false;
+  $('#tplan-target-type').disabled = false;
+  $('#tplan-target-value').disabled = false;
+  $$('#tplan-target-modes button').forEach(button => { button.disabled = false; });
+}
+
 function openTplanModal(prefill) {
   state.tplanEditId = null;
+  state.tplanEditKnownGross = null;
   state.tplanDirection = prefill?.direction || 'buy_first';
   state.tplanLastBody = null;
+  resetTplanLocks();
   $('#tplan-modal .modal-body').classList.remove('editing');
   $('#tplan-modal-title').textContent = '做T测算';
   $('#tplan-edit-context').classList.add('hidden');
@@ -100,21 +111,60 @@ function closeTplanModal() { closeModal('#tplan-modal'); }
 
 function openTplanEdit(plan) {
   if (!plan || plan.status !== 'open') return;
-  const qty = Number(plan.quantity);
+  resetTplanLocks();
+  const currency = plan.currency || 'CNY';
+  const links = plan.links || [];
+  const knownLink = links.find(item => item.leg === 'known');
+  const targetLink = links.find(item => item.leg === 'target');
+  const linkedLeg = knownLink || targetLink;
+  const qty = knownLink ? Number(knownLink.quantity) : Number(plan.quantity);
+  const knownUnit = knownLink
+    ? Number(knownLink.unit_price ?? (Number(knownLink.gross_amount) / Number(knownLink.quantity)))
+    : (qty ? Number(plan.known_gross) / qty : 0);
   state.tplanEditId = plan.id;
+  state.tplanEditKnownGross = knownLink ? Number(knownLink.gross_amount) : null;
   state.tplanDirection = plan.direction;
   state.tplanLastBody = null;
   state.tplanSecurity = { security_id: plan.security_id, name: plan.name, code: plan.code, exchange: plan.exchange, currency: plan.currency, market: plan.market };
   $('#tplan-modal .modal-body').classList.add('editing');
   $('#tplan-modal-title').textContent = '修改做T测算';
+  const linkSummary = link => `${link.trade_date || ''} ${link.side === 'sell' ? '卖出' : '买入'} ${number(Number(link.quantity), 4)} 股 @ ${priceMoney(Number(link.unit_price), currency)}`;
+  const notes = [];
+  if (knownLink) notes.push(`已知交易已关联成交：${linkSummary(knownLink)}，已计入持仓；数量和成交价锁定。`);
+  if (targetLink) notes.push(`目标腿已关联成交：${linkSummary(targetLink)}；目标价锁定。`);
+  const lockNote = linkedLeg
+    ? `<div class="tplan-lock-note"><span>${escapeHtml(notes.join(' '))}</span>${links.length === 1 ? `<button type="button" class="text-action compact tplan-unlink-link" data-leg="${linkedLeg.leg}">解除关联并重新测算</button>` : ''}</div>`
+    : '';
   const ctx = $('#tplan-edit-context');
-  ctx.innerHTML = `<strong>${escapeHtml(plan.name || '-')}</strong><span>${escapeHtml(plan.code || '')} · ${escapeHtml(TDIR_LABELS[plan.direction] || plan.direction)}</span><small>股票与方向不可修改</small>`;
+  ctx.innerHTML = `<strong>${escapeHtml(plan.name || '-')}</strong><span>${escapeHtml(plan.code || '')} · ${escapeHtml(TDIR_LABELS[plan.direction] || plan.direction)}</span><small>股票与方向不可修改</small>${lockNote}`;
   ctx.classList.remove('hidden');
+  if (knownLink || targetLink) $('#tplan-quantity').disabled = true;
+  if (knownLink) $('#tplan-known-price').disabled = true;
+  if (targetLink) {
+    $('#tplan-target-type').disabled = true;
+    $('#tplan-target-value').disabled = true;
+    $$('#tplan-target-modes button').forEach(button => { button.disabled = true; });
+  }
+  const unlink = ctx.querySelector('.tplan-unlink-link');
+  if (unlink) {
+    unlink.addEventListener('click', async () => {
+      const leg = unlink.dataset.leg;
+      const label = leg === 'known' ? '已知交易' : '目标腿';
+      if (!await confirmDialog(`解除后该成交仍保留在交易记录和持仓中，计划不再与它绑定；之后修改数量会按当前持仓重新校验。确认解除${label}的关联？`, '解除关联')) return;
+      try {
+        const data = await request(`/api/t-plans/${encodeURIComponent(plan.id)}/link?leg=${encodeURIComponent(leg)}`, { method: 'DELETE' });
+        toast('已解除关联');
+        loadTplans();
+        if (data?.plan) openTplanEdit(data.plan);
+        else closeTplanModal();
+      } catch (error) { toast(error.message, true); }
+    });
+  }
   $('#tplan-quantity').value = qty;
-  $('#tplan-known-price').value = qty ? tplanPriceValue(Number(plan.known_gross) / qty, plan.currency || 'CNY') : '';
+  $('#tplan-known-price').value = qty ? tplanPriceValue(knownUnit, currency) : '';
   $('#tplan-target-type').value = plan.target_type === 'amount' ? 'amount' : 'percent';
   $('#tplan-target-value').value = Number(plan.target_value);
-  $('#tplan-currency').textContent = currencyLabel(plan.currency || 'CNY');
+  $('#tplan-currency').textContent = currencyLabel(currency);
   syncTplanTargetUI();
   updateTplanAmount();
   $('#tplan-result').classList.remove('stale');
@@ -163,7 +213,7 @@ async function calcTplan() {
     [$('#tplan-target-value'), $('#tplan-target-type').value === 'percent' ? percentError($('#tplan-target-value').value) : positiveError($('#tplan-target-value').value, `${tplanOtherLabel()}（每股）`)],
   ])) return;
   if (!state.tplanSecurity?.security_id) { toast('请先选择股票', true); $('#tplan-security-search').focus(); return; }
-  const knownGross = roundHalfUp3(quantity * knownPrice);
+  const knownGross = state.tplanEditKnownGross != null ? roundHalfUp3(state.tplanEditKnownGross) : roundHalfUp3(quantity * knownPrice);
   const body = { security_id: state.tplanSecurity.security_id, direction: state.tplanDirection, quantity, known_gross: knownGross, target_type: $('#tplan-target-type').value, target_value: targetValue, ...(state.tplanEditId ? { plan_id: state.tplanEditId } : {}) };
   const button = $('#tplan-calc');
   const token = ++tplanCalcToken;
@@ -206,7 +256,7 @@ async function saveTplan() {
   try {
     if (state.tplanEditId) {
       const data = await request(`/api/t-plans/${encodeURIComponent(state.tplanEditId)}/edit`, { method: 'POST', body: state.tplanLastBody });
-      toast(data?.unlinked ? '已保存修改，数量变化，关联的成交已解除' : '做T测算已修改');
+      toast(data?.unlinked ? '已保存修改，已知交易参数变化，关联的成交已解除' : '做T测算已修改');
     } else {
       await request('/api/t-plans/solve', { method: 'POST', body: state.tplanLastBody });
       toast('做T测算已记录');

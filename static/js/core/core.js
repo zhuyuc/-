@@ -14,12 +14,18 @@ const state = {
   side: 'buy',
   feeRules: { a: [], hk: [] },
   feeDisplay: { a: [], hk: [] },
-  range: 'month',
+  feeWaiverLimits: { a: 0, hk: 0 },
+  feeUsage: {},
+  feeUsagePromises: {},
+  range: '3m',
   board: null,
   boardRange: '6m',
   boardCache: {},
   boardCardRange: {},
   boardGeom: {},
+  boardAt: 0,
+  boardVersion: 0,
+  boardPromises: {},
   watch: null,
   watchMarket: 'all',
   watchStatus: 'all',
@@ -34,6 +40,9 @@ const state = {
   watchNoteId: null,
   watchNoteCurrent: null,
   watchNotes: [],
+  watchAt: 0,
+  watchVersion: 0,
+  watchPromises: {},
   tradesPage: { limit: 200, offset: 0, total: 0 },
   historyTrades: [],
   historyTotal: 0,
@@ -45,6 +54,11 @@ const state = {
   chartPrices: [],
   hover: null,
   reviews: [],
+  reviewsLoaded: false,
+  reviewsAt: 0,
+  reviewsVersion: 0,
+  reviewsPromise: null,
+  menuPrefetched: false,
   reviewSecurity: null,
   reviewPeriod: '',
   reviewEditId: null,
@@ -71,6 +85,54 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 const HOLDINGS_SKELETON = '<div class="skeleton-view skeleton-holdings" aria-hidden="true">' + Array.from({ length: 4 }, () => '<div class="skeleton-holding"><span class="skeleton-line"></span><span class="skeleton-line w70"></span><span class="skeleton-line w55"></span><span class="skeleton-line w55"></span><span class="skeleton-line w70"></span><span class="skeleton-line w50"></span></div>').join('') + '</div>';
+
+const MENU_CACHE_TTL = 30000;
+
+function isActivePage(page) { return !!document.querySelector(`#page-${page}.active-page`); }
+
+function invalidateBoard() {
+  state.boardVersion++;
+  state.board = null;
+  state.boardAt = 0;
+  state.boardCache = {};
+  state.boardPromises = {};
+  state.boardCardRange = {};
+}
+
+function invalidateWatch() {
+  state.watchVersion++;
+  state.watch = null;
+  state.watchAt = 0;
+  state.watchCache = {};
+  state.watchPromises = {};
+  state.watchCardRange = {};
+}
+
+function invalidateReviews() {
+  state.reviewsVersion++;
+  state.reviewsAt = 0;
+  state.reviewsPromise = null;
+}
+
+function resetMenuCaches() {
+  invalidateBoard();
+  invalidateWatch();
+  invalidateReviews();
+  state.reviews = [];
+  state.reviewsLoaded = false;
+  state.menuPrefetched = false;
+}
+
+function reloadActiveMenus() {
+  if (isActivePage('board')) loadBoard();
+  if (isActivePage('watch')) loadWatch();
+}
+
+function prefetchMenus() {
+  if (!document.documentElement.classList.contains('authed')) return;
+  if (!state.board) fetchBoard(state.boardRange).catch(() => {});
+  if (!state.watch) fetchWatch(state.watchRange).catch(() => {});
+}
 
 function beijingParts(value) {
   const date = new Date(value);
@@ -228,7 +290,7 @@ function setDashboardSkeleton(on) {
   page.classList.toggle('is-loading', !!on);
   if (on) {
     page.setAttribute('aria-busy', 'true');
-    ['#hero-cny-value', '#hero-hkd-value', '#hero-cny-pnl', '#hero-hkd-pnl', '#hero-cny-cash', '#hero-hkd-cash', '#realized-pnl', '#unrealized-pnl', '#holding-count'].forEach(selector => {
+    ['#hero-cny-total', '#hero-hkd-total', '#hero-cny-value', '#hero-hkd-value', '#hero-cny-pnl', '#hero-hkd-pnl', '#hero-cny-cash', '#hero-hkd-cash', '#realized-pnl', '#unrealized-pnl', '#holding-count'].forEach(selector => {
       const el = $(selector);
       if (el) el.textContent = '--';
     });
@@ -299,18 +361,39 @@ function asArray(value, keys = []) {
   return [];
 }
 
+// 移动端只吸顶菜单条：吸顶时把品牌/账号行推到视口上方，复盘二级菜单再按菜单条高度下移。
+function syncMobileNavHeight() {
+  const sidebar = document.querySelector('.sidebar');
+  if (!sidebar) return;
+  const nav = sidebar.querySelector('.main-nav');
+  const mobile = window.matchMedia('(max-width: 620px)').matches;
+  const sidebarRect = sidebar.getBoundingClientRect();
+  const offset = mobile && nav ? Math.max(0, Math.round(nav.getBoundingClientRect().top - sidebarRect.top)) : 0;
+  const visible = mobile ? Math.max(0, Math.ceil(sidebarRect.height - offset)) : 0;
+  document.documentElement.style.setProperty('--mobile-nav-offset', `${offset}px`);
+  document.documentElement.style.setProperty('--mobile-nav-height', `${visible}px`);
+}
+
 function showAuth() {
+  document.documentElement.classList.remove('authed');
+  resetMenuCaches();
+  $('#boot-view')?.classList.add('hidden');
   $('#auth-view').classList.remove('hidden');
   $('#app-view').classList.add('hidden');
 }
 
 function showApp(user) {
+  document.documentElement.classList.add('authed');
+  $('#boot-view')?.classList.add('hidden');
+  const previousId = state.user?.id;
   state.user = user || {};
+  if (previousId != null && String(previousId) !== String(state.user.id)) resetMenuCaches();
   $('#auth-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
   const name = state.user.username || state.user.name || '本地账号';
   $('#account-name').textContent = name;
   $('#account-avatar').textContent = name.slice(0, 1).toUpperCase();
+  syncMobileNavHeight();
   state.stalePriceIds = new Set();
   setDashboardSkeleton(true);
   const holdings = $('#holdings-container');
@@ -318,7 +401,13 @@ function showApp(user) {
   const firstLoad = loadDashboard();
   syncPrices({ quiet: true }).then(async result => {
     try { await firstLoad; } catch { /* 首屏失败已提示 */ }
-    if (result?.updated > 0 || (result?.stale || []).length) loadDashboard({ priceOnly: true, silent: true });
+    if (result?.updated > 0 || (result?.stale || []).length) {
+      invalidateBoard();
+      invalidateWatch();
+      reloadActiveMenus();
+      loadDashboard({ priceOnly: true, silent: true });
+      setTimeout(prefetchMenus, 200);
+    }
   }, () => {});
 }
 
@@ -370,7 +459,7 @@ async function loadDashboard(options = {}) {
     ? request('/api/portfolio')
     : Promise.all([request('/api/portfolio'), request(tradesUrl(0)), request('/api/cash')]));
   const feesTask = priceOnly ? null : settle(Promise.all(['A', 'HK'].map(market => request(`/api/fees?market=${market}`))));
-  const reviewTask = priceOnly ? null : settle(request('/api/reviews'));
+  const reviewTask = priceOnly ? null : settle(fetchReviews());
   try {
     const main = await mainTask;
     if (main.error) throw main.error;
@@ -391,6 +480,10 @@ async function loadDashboard(options = {}) {
     state.tradesPage.offset = state.trades.length;
     applyCash(cash);
     renderOverview(portfolio);
+    if (!state.menuPrefetched) {
+      state.menuPrefetched = true;
+      setTimeout(prefetchMenus, 400);
+    }
     state.costMethod = portfolio?.cost_method || state.costMethod || 'moving_average';
     if (portfolio?.cost_method) $('#cost-method').value = portfolio.cost_method;
   } catch (error) {
@@ -413,6 +506,7 @@ async function loadDashboard(options = {}) {
       const [a, hk] = fees.value;
       state.feeRules.a = asArray(a, ['rules', 'items']).map(rule => ({ ...rule, market: rule.market || 'SH' }));
       state.feeRules.hk = asArray(hk, ['rules', 'items']).map(rule => ({ ...rule, market: rule.market || 'HK' }));
+      state.feeWaiverLimits = { a: Number(a.waiver_limit || 0), hk: Number(hk.waiver_limit || 0) };
       state.feeDisplay.a = mergeFeeSides(state.feeRules.a);
       state.feeDisplay.hk = mergeFeeSides(state.feeRules.hk);
       renderFeeRules();
@@ -423,9 +517,6 @@ async function loadDashboard(options = {}) {
     renderFeePreview();
   }
   const reviews = await reviewTask;
-  if (!reviews.error) {
-    state.reviews = asArray(reviews.value, ['reviews', 'items']);
-    renderReviewScopeMenu();
-  }
+  if (!reviews.error) renderReviewScopeMenu();
 }
 

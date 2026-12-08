@@ -1,0 +1,28 @@
+/* touch.css — last-loaded mobile touch-target policy: narrow screens and coarse pointers get tappable buttons */
+@media (max-width: 900px), (pointer: coarse) {
+  .primary,.secondary,.danger-btn{height:44px;min-height:44px;font-size:14px;padding:0 16px}
+  .text-action{min-height:40px;padding:8px 6px;font-size:13px}
+  .text-action.compact{min-height:40px;padding:8px 6px;font-size:13px}
+  .range,.board-range{height:40px;min-height:40px;font-size:13px;padding:0 12px}
+  .market-pill,.audit-chip,.cash-tab,.history-sides button,.tplan-records-tabs button{min-height:40px;font-size:13px;padding:8px 14px}
+  .period-pills button,#review-modal .period-pills button{height:44px;min-height:44px;font-size:14px;padding:0 16px}
+  .rte-toolbar button{min-width:44px;height:44px;font-size:15px}
+  .modal-close{width:44px;height:44px}
+  .modal-foot .primary,.modal-foot .secondary,.modal-foot .danger-btn{height:44px;font-size:14px}
+  .top-actions .primary,.top-actions .secondary{height:44px;font-size:13px}
+  .review-tools button{height:44px}
+  .review-tools select,.review-tools input{height:44px}
+  #review-tools-bar #review-period,#review-tools-bar #review-filter,#review-tools-bar #open-review-btn{height:44px}
+  .direction,#page-trade .direction,#tplan-modal #tplan-directions .direction{height:44px;font-size:14px}
+  #tplan-modal .tplan-mode button{height:44px;font-size:13px}
+  #cash-modal .cash-seg button{height:44px;font-size:14px}
+  .audit-pager button,.history-pager button{height:44px;font-size:13px}
+  #tplan-calc,#tplan-save{height:44px}
+  .watch-note-toggle button{min-height:40px;font-size:13px;padding:6px 4px}
+  .top-menu-pop button,.sidebar-popover button{min-height:44px;font-size:14px;padding:12px}
+  .nav-item{min-height:44px}
+  .security-result{min-height:56px}
+  .row-tplan{font-size:13px;min-height:40px;padding:6px 4px}
+  .search-button{min-width:40px;min-height:40px}
+  .cash-card-actions .text-action,.holding-ops .text-action{font-size:13px}
+}

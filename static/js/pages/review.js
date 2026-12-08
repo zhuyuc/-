@@ -7,6 +7,10 @@ function searchReviewSecurities(query) {
 
 function selectReviewSecurity(security) {
   state.reviewSecurity = security;
+  // 周期按企业同步（保存时更新该企业全部复盘），故取最新复盘的周期作为默认值
+  const latest = reviewScopeGroups().find(item => item.security_id === security.security_id);
+  state.reviewPeriod = latest ? latest.holding_period : '';
+  $$('#review-periods button').forEach(button => button.classList.toggle('active', button.dataset.period === state.reviewPeriod));
   renderSecurityChip('#review-selected-security', security, clearReviewSecurity);
   $('#review-search-block').classList.add('hidden');
   $('#review-security-search').value = '';
@@ -23,21 +27,50 @@ function clearReviewSecurity() {
   hideSecurityList('#review-security-results');
 }
 
-async function loadReviews() {
-  setRefreshing('#review-container', true);
-  setRefreshing('#review-scope-menu', true);
+function fetchReviews({ force = false } = {}) {
+  if (!force && state.reviewsPromise) return state.reviewsPromise;
+  const version = force ? ++state.reviewsVersion : state.reviewsVersion;
+  const p = request('/api/reviews')
+    .then(data => {
+      if (version !== state.reviewsVersion) return data;
+      state.reviews = asArray(data, ['reviews', 'items']);
+      state.reviewsLoaded = true;
+      state.reviewsAt = Date.now();
+      return data;
+    })
+    .finally(() => { if (state.reviewsPromise === p) state.reviewsPromise = null; });
+  state.reviewsPromise = p;
+  return p;
+}
+
+async function loadReviews({ background = false } = {}) {
+  if (!background) {
+    setRefreshing('#review-container', true);
+    setRefreshing('#review-scope-menu', true);
+  }
   try {
-    const data = await request('/api/reviews');
-    state.reviews = asArray(data, ['reviews', 'items']);
+    await fetchReviews({ force: !background });
+    renderReviewScopeMenu();
     renderReviews();
   } catch (error) {
-    toast(error.message, true);
-    $('#review-container').innerHTML = `<div class="empty-state">暂时无法加载复盘。${escapeHtml(error.message)}</div>`;
-    $('#review-scope-menu').innerHTML = '';
+    if (!background) {
+      toast(error.message, true);
+      $('#review-container').innerHTML = `<div class="empty-state">暂时无法加载复盘。${escapeHtml(error.message)}</div>`;
+      $('#review-scope-menu').innerHTML = '';
+    }
   } finally {
-    setRefreshing('#review-container', false);
-    setRefreshing('#review-scope-menu', false);
+    if (!background) {
+      setRefreshing('#review-container', false);
+      setRefreshing('#review-scope-menu', false);
+    }
   }
+}
+
+function showReview() {
+  if (!state.reviewsLoaded) { loadReviews(); return; }
+  renderReviewScopeMenu();
+  renderReviews();
+  if (Date.now() - state.reviewsAt > MENU_CACHE_TTL) loadReviews({ background: true });
 }
 
 function formatDateTime(value) {
@@ -56,7 +89,7 @@ function formatDate(value) {
 function reviewCard(item) {
   const period = PERIOD_LABELS[item.holding_period] || item.holding_period || '-';
   const excerpt = item.content_text || '';
-  return `<article class="review-card"><div class="review-head"><div><strong>${escapeHtml(item.name || '-')}</strong><small>${escapeHtml(item.code || '')} · ${escapeHtml(item.exchange ? exchangeLabel(item.exchange) : '')}</small></div><span class="period-tag${item.holding_period === 'forever' ? ' forever' : ''}"><em>持仓周期</em>${escapeHtml(period)}</span></div><p class="review-excerpt">${escapeHtml(excerpt)}</p><div class="review-foot"><small>更新于 ${formatDateTime(item.updated_at)}</small><div class="review-actions"><button class="text-action review-view" data-id="${escapeAttr(item.id)}">查看</button><button class="text-action review-edit" data-id="${escapeAttr(item.id)}">编辑</button><button class="text-action danger review-delete" data-id="${escapeAttr(item.id)}">删除</button></div></div></article>`;
+  return `<article class="review-card"><div class="review-head"><div><strong>${escapeHtml(item.name || '-')}</strong><small>${escapeHtml(item.code || '')} · ${escapeHtml(item.exchange ? exchangeLabel(item.exchange) : '')}</small></div><span class="period-tag${item.holding_period === 'forever' ? ' forever' : ''}"><em>持仓周期</em>${escapeHtml(period)}</span></div><p class="review-excerpt review-open" data-id="${escapeAttr(item.id)}" role="button" tabindex="0" title="点击查看全文">${escapeHtml(excerpt)}</p><div class="review-foot"><small>更新于 ${formatDateTime(item.updated_at)}</small><div class="review-actions"><button class="text-action review-view" data-id="${escapeAttr(item.id)}">查看</button><button class="text-action review-edit" data-id="${escapeAttr(item.id)}">编辑</button><button class="text-action danger review-delete" data-id="${escapeAttr(item.id)}">删除</button></div></div></article>`;
 }
 
 function reviewScopeGroups() {
@@ -95,6 +128,11 @@ function renderReviews() {
   $('#review-container').innerHTML = rows.length ? rows.map(reviewCard).join('') : `<div class="empty-state">${keyword || period || scoped ? '没有匹配的复盘' : '还没有复盘记录，点「新增复盘」写下第一份。'}</div>`;
   const find = id => state.reviews.find(item => String(item.id) === String(id));
   $$('.review-view').forEach(button => button.addEventListener('click', () => openReviewModal('view', find(button.dataset.id))));
+  $$('.review-open').forEach(el => {
+    // 正在划选文字时不触发打开，保留复制能力
+    el.addEventListener('click', () => { if (window.getSelection() && !window.getSelection().isCollapsed) return; openReviewModal('view', find(el.dataset.id)); });
+    el.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); openReviewModal('view', find(el.dataset.id)); } });
+  });
   $$('.review-edit').forEach(button => button.addEventListener('click', () => openReviewModal('edit', find(button.dataset.id))));
   $$('.review-delete').forEach(button => button.addEventListener('click', () => deleteReview(button.dataset.id)));
 }

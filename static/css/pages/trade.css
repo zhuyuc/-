@@ -16,8 +16,8 @@
 .trade-layout{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start}
 .trade-form-panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}
 .trade-step{display:flex;align-items:center;gap:9px;margin:0 0 12px}
-.trade-step i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--teal-soft);color:var(--teal);font-style:normal;font-size:11px;font-weight:600;flex:none}
-.trade-step h3{margin:0;font-size:13px;font-weight:600}
+.trade-step i{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--teal-soft);color:var(--teal);font-style:normal;font-size:11px;font-weight:500;flex:none}
+.trade-step h3{margin:0;font-size:13px;font-weight:500}
 .trade-divider{height:1px;background:var(--line);margin:20px 0 18px}
 #page-trade .combo-input{width:100%;height:40px;padding:0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);color:var(--ink);font-size:13px;outline:none}
 #page-trade .combo-input:focus{border-color:var(--teal);box-shadow:var(--focus-ring)}
@@ -27,7 +27,7 @@
 #page-trade .selected-security small{font-size:11px;color:var(--muted)}
 #page-trade .direction-toggle{background:var(--surface-2);border:1px solid var(--border);border-radius:9px;padding:3px;margin-bottom:16px}
 .trade-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
-.trade-form-panel label{display:grid;gap:7px;font-size:12px;font-weight:600;color:var(--ink-soft)}
+.trade-form-panel label{display:grid;gap:7px;font-size:12px;font-weight:500;color:var(--ink-soft)}
 .trade-label-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .trade-hint{font-size:11px;font-weight:400;color:var(--muted)}
 .trade-form-panel input{width:100%;height:40px;padding:0 12px;border:1px solid var(--border);border-radius:9px;background:var(--surface-2);color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums;outline:none}
@@ -37,26 +37,27 @@
 .trade-date{display:grid}
 .trade-preview{position:sticky;top:16px;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:18px}
 .preview-head{display:flex;justify-content:space-between;align-items:center;padding-bottom:12px;border-bottom:1px solid var(--line)}
-.preview-head h3{margin:0;font-size:13px;font-weight:600}
-.preview-badge{font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px}
+.preview-head h3{margin:0;font-size:13px;font-weight:500}
+.preview-badge{font-size:10px;font-weight:500;padding:2px 7px;border-radius:999px}
 .preview-badge.buy{background:var(--up-wash);color:var(--up)}
 .preview-badge.sell{background:var(--down-wash);color:var(--down)}
 .preview-stock{padding:12px 0 4px}
-.preview-stock strong{display:block;font-size:13px;font-weight:600}
+.preview-stock strong{display:block;font-size:13px;font-weight:500}
 .preview-stock small{display:block;margin-top:3px;font-size:11px;color:var(--muted)}
 .preview-funds{padding-top:12px;display:grid;gap:7px}
 .preview-funds .fee-line{padding:0;margin:0;border:0;color:var(--muted);font-size:12px;display:flex;justify-content:space-between;gap:10px}
 .preview-funds .fee-line>span:last-child{color:var(--ink);font-variant-numeric:tabular-nums}
+.fee-note{color:var(--muted-2);font-size:10px;font-weight:400;margin-left:4px}
 .preview-funds .fee-line.amount{font-size:12.5px}
-.preview-funds .fee-line.amount>span:last-child{font-weight:600}
+.preview-funds .fee-line.amount>span:last-child{font-weight:500}
 .preview-funds .fee-line.total{border-top:1px dashed var(--line);margin-top:5px;padding-top:9px;color:var(--ink)}
-.preview-funds .fee-line.total>span:last-child{font-weight:600}
+.preview-funds .fee-line.total>span:last-child{font-weight:500}
 .preview-pay{display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 .preview-pay span{font-size:12px;color:var(--muted)}
-.preview-pay strong{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.preview-pay strong{font-size:17px;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.2px}
 .preview-after{display:flex;justify-content:space-between;gap:10px;margin-top:7px;font-size:11px;color:var(--muted)}
 .preview-after span:last-child{color:var(--ink);font-variant-numeric:tabular-nums}
-.preview-save{width:100%;height:42px;border-radius:9px;margin-top:16px;font-size:13px;font-weight:600}
+.preview-save{width:100%;height:42px;border-radius:9px;margin-top:16px;font-size:13px;font-weight:500}
 @media(max-width:1100px){.trade-layout{grid-template-columns:1fr}
 .trade-preview{position:static}}
 @media(max-width:620px){.trade-grid{grid-template-columns:1fr}}
@@ -68,15 +69,15 @@
 .history-search input:focus{border-color:var(--teal);box-shadow:var(--focus-ring)}
 .history-sides{display:flex;gap:2px;background:var(--surface-2);border:1px solid var(--border);border-radius:7px;padding:3px}
 .history-sides button{border:0;background:transparent;color:var(--muted);font-size:10.5px;padding:4px 8px;border-radius:5px;font-weight:400;white-space:nowrap}
-.history-sides button.active{background:var(--teal-soft);color:var(--teal);font-weight:600}
+.history-sides button.active{background:var(--teal-soft);color:var(--teal);font-weight:500}
 .history-scroll{flex:1;min-height:0;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 .history-table{width:100%;min-width:1000px;border-collapse:collapse}
 .history-table th{font-size:11px;font-weight:500;color:var(--muted);text-align:left;white-space:nowrap;padding:9px 12px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:1}
 .history-table td{font-size:12px;text-align:left;white-space:nowrap;padding:10px 12px;border-bottom:1px solid var(--row-line);font-variant-numeric:tabular-nums;vertical-align:middle}
 .history-table tr.history-row:hover td{background:var(--surface-2)}
-.history-stock strong{display:block;font-size:12.5px;font-weight:600;font-variant-numeric:normal}
+.history-stock strong{display:block;font-size:12.5px;font-weight:500;font-variant-numeric:normal}
 .history-stock small{display:block;margin-top:2px;font-size:11px;color:var(--muted);font-weight:400}
-.history-side{display:inline-block;font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px}
+.history-side{display:inline-block;font-size:10px;font-weight:500;padding:2px 7px;border-radius:999px}
 .history-side.buy{background:var(--up-wash);color:var(--up)}
 .history-side.sell{background:var(--down-wash);color:var(--down)}
 .history-empty{text-align:center;color:var(--muted);padding:34px 12px;font-size:12px}
@@ -87,12 +88,12 @@
 .history-fee-cell:first-child{border-left:0}
 .history-fee-cell span{display:block;font-size:11px;color:var(--muted)}
 .history-fee-cell small{display:block;margin-top:2px;font-size:10.5px;color:var(--muted-2);white-space:normal}
-.history-fee-cell strong{display:block;margin-top:4px;font-size:12.5px;font-weight:600}
+.history-fee-cell strong{display:block;margin-top:4px;font-size:12.5px;font-weight:500}
 .history-fee-cell.total{background:var(--surface-2)}
 .history-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 18px;background:var(--panel);flex-wrap:wrap}
 .history-foot .muted{font-size:11px}
 .history-pager{display:flex;align-items:center;gap:10px}
-.history-pager button{height:34px;padding:0 14px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--ink);font-size:12px;font-weight:600}
+.history-pager button{height:34px;padding:0 14px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--ink);font-size:12px;font-weight:500}
 .history-pager button:hover:not(:disabled){border-color:var(--border-strong)}
 .history-pager span{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 @media(max-width:1100px){.history-search{flex:1 1 220px}}
@@ -128,6 +129,7 @@
 .preview-funds .fee-line.total{color:var(--qt-text);border-top:1px dashed var(--qt-line)}
 .preview-after{display:flex;justify-content:space-between;gap:10px;padding:4px 0;color:var(--qt-muted);font-size:11px}
 .preview-after span:last-child{color:var(--qt-text-2);font-variant-numeric:tabular-nums}
+#preview-cost{white-space:nowrap}
 .preview-badge{border-radius:999px;padding:2px 8px;font-size:10px;font-weight:500}
 .preview-save{height:42px;font-size:13px;margin-top:14px}
 .trade-step{margin:0 0 12px}

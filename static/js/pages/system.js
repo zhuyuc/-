@@ -33,18 +33,16 @@ function renderCashEntries() {
   const currencyOf = entry => entry.currency === 'HKD' ? 'HKD' : 'CNY';
   const countOf = currency => entries.filter(entry => currencyOf(entry) === currency).length + (Number(state.cashOpening?.[currency] || 0) !== 0 ? 1 : 0);
   const tab = state.cashTab === 'HKD' ? 'HKD' : 'CNY';
-  $$('#cash-tabs .cash-tab').forEach(button => button.classList.toggle('active', button.dataset.cashTab === tab));
-  $('#cash-tab-cny').textContent = state.cashInitialized ? money(Number(state.cash?.CNY || 0), 'CNY') : '--';
-  $('#cash-tab-hkd').textContent = state.cashInitialized ? money(Number(state.cash?.HKD || 0), 'HKD') : '--';
-  $('#cash-tab-cny-count').textContent = `${countOf('CNY')} 条记录`;
-  $('#cash-tab-hkd-count').textContent = `${countOf('HKD')} 条记录`;
+  $('#cash-history-title').textContent = `${currencyLabel(tab)}资金流水`;
+  $('#cash-history-sub').textContent = `${currencyLabel(tab)}账户 · 入金、出金、月费、校准与期初结转`;
   const head = '<div class="cash-row head"><small>时间</small><span>类型</span><span>备注</span><span>金额</span><span>操作</span></div>';
   const rows = [];
   const opening = Number(state.cashOpening?.[tab] || 0);
   if (opening !== 0) rows.push(`<div class="cash-row opening"><small>${state.cashStartedAt ? formatDate(state.cashStartedAt) : '-'}</small><span class="cash-kind">期初结转</span><span class="cash-note">起算日前已有持仓</span><strong class="cash-amt">${money(opening, tab)}</strong><span class="cash-action"></span></div>`);
   entries.filter(entry => currencyOf(entry) === tab).forEach(entry => {
     const deposit = entry.kind === 'deposit';
-    rows.push(`<div class="cash-row"><small>${escapeHtml(formatDateTime(entry.created_at))}</small><span class="cash-kind${deposit ? ' dep' : ''}">${deposit ? '入金' : '出金'}</span><span class="cash-note">${entry.note ? escapeHtml(entry.note) : '—'}</span><strong class="cash-amt">${deposit ? '+' : '-'}${absMoney(Number(entry.amount), tab)}</strong><span class="cash-action"><button class="text-action danger cash-delete" type="button" data-id="${escapeAttr(entry.id)}">删除</button></span></div>`);
+    const kindLabel = { deposit: '入金', withdraw: '出金', adjustment: '余额校准', monthly_fee: '月费' }[entry.kind] || entry.kind;
+    rows.push(`<div class="cash-row"><small>${escapeHtml(formatDateTime(entry.created_at))}</small><span class="cash-kind${deposit ? ' dep' : ''}">${kindLabel}</span><span class="cash-note">${entry.note ? escapeHtml(entry.note) : '—'}</span><strong class="cash-amt">${deposit ? '+' : '-'}${absMoney(Number(entry.amount), tab)}</strong><span class="cash-action"><button class="text-action danger cash-delete" type="button" data-id="${escapeAttr(entry.id)}">删除</button></span></div>`);
   });
   el.innerHTML = rows.length ? head + rows.join('') : `<div class="cash-history-empty">还没有${tab === 'HKD' ? '港币' : '人民币'}资金记录，点「记一笔」开始。</div>`;
   $$('.cash-delete').forEach(button => button.addEventListener('click', () => deleteCashEntry(button.dataset.id)));
@@ -59,7 +57,6 @@ function syncCashModalUI() {
   const { currency, kind } = cashModalValues();
   const amount = Number($('#cash-amount')?.value || 0);
   const available = Number(state.cash?.[currency] || 0);
-  $$('#cash-currency-tabs button').forEach(button => button.classList.toggle('active', button.dataset.cashCurrency === currency));
   $$('#cash-kind-tabs button').forEach(button => button.classList.toggle('active', button.dataset.cashKind === kind));
   $('#cash-currency-label').textContent = currencyLabel(currency);
   const previewLabel = $('#cash-preview-label');
@@ -76,6 +73,7 @@ function syncCashModalUI() {
 function openCashModal(currency) {
   const target = currency === 'HKD' ? 'HKD' : 'CNY';
   $('#cash-currency').value = target;
+  $('#cash-modal-title').textContent = `${currencyLabel(target)} · 入金 / 出金`;
   $('#cash-kind').value = 'deposit';
   $('#cash-amount').value = '';
   $('#cash-note').value = '';
@@ -86,7 +84,8 @@ function openCashModal(currency) {
 
 function closeCashModal() { closeModal('#cash-modal'); }
 
-function openCashHistory() {
+function openCashHistory(currency) {
+  state.cashTab = currency === 'HKD' ? 'HKD' : 'CNY';
   renderCashEntries();
   openModal('#cash-history-modal');
   loadCash();
@@ -126,7 +125,7 @@ async function deleteCashEntry(id) {
 
 function renderFeeRules() {
   const markets = [{ key: 'a', title: 'A 股', subtitle: '上交所 · 深交所 · 北交所 · CNY' }, { key: 'hk', title: '港股', subtitle: '港交所 · HKD' }];
-  $('#fee-rules-container').innerHTML = markets.map(market => `<article class="fee-market-card"><div class="fee-market-head"><div><h3>${market.title}</h3><small>${market.subtitle}</small></div><small>生效日期由服务器管理</small></div><div class="table-scroll"><table class="fee-table"><thead><tr><th>费用项目</th><th>方向</th><th>收费方式</th><th>费率 / 金额</th><th>最低收费</th><th>最高收费</th><th>取整</th><th>不收费</th></tr></thead><tbody>${(state.feeDisplay[market.key] || []).map((entry, index) => { const rule = entry.rep || {}; const isRate = ['rate', 'ratio', 'ratio_min', 'ratio_min_max'].includes(rule.calc_type) || rule.type === 'rate' || rule.type === 'ratio'; const dir = entry.both ? '双向' : entry.sides[0] === 'sell' ? '卖出' : '买入'; return `<tr data-market="${market.key}" data-index="${index}"><td data-label="费用项目">${escapeHtml(entry.name)}</td><td data-label="方向">${dir}</td><td data-label="收费方式"><select class="fee-select fee-type"><option value="zero" ${rule.calc_type === 'zero' || rule.type === 'none' ? 'selected' : ''}>0 / 不收取</option><option value="fixed" ${rule.calc_type === 'fixed' || rule.type === 'fixed' ? 'selected' : ''}>固定金额</option><option value="rate" ${isRate ? 'selected' : ''}>按比例</option><option value="included" ${rule.included || rule.type === 'included' ? 'selected' : ''}>已包含</option></select></td><td data-label="费率 / 金额"><input class="fee-input fee-value" type="number" step="any" min="0" value="${escapeAttr(plainNumber(isRate ? rule.rate ?? 0 : rule.fixed_amount ?? rule.amount ?? rule.value ?? 0))}"></td><td data-label="最低收费"><input class="fee-input fee-min" type="number" step="any" min="0" value="${escapeAttr(plainNumber(rule.min_fee ?? rule.minimum ?? 0))}"></td><td data-label="最高收费"><input class="fee-input fee-max" type="number" step="any" min="0" value="${escapeAttr(plainNumber(rule.max_fee ?? rule.maximum ?? 0))}"></td><td data-label="取整"><select class="fee-select fee-round"><option value="cent">按分</option><option value="integer_up" ${rule.rounding === 'integer_up' || rule.rounding === 'ceil' ? 'selected' : ''}>向上取整</option><option value="floor" ${rule.rounding === 'floor' ? 'selected' : ''}>向下取整</option><option value="ceil_unit" ${rule.rounding === 'ceil_unit' || rule.rounding === 'ceil_dollar' ? 'selected' : ''}>向上取整到元</option></select></td><td data-label="不收费"><label class="fee-waive"><input class="fee-waived" type="checkbox" ${rule.waived ? 'checked' : ''}><span>不收费</span></label></td></tr>`; }).join('') || '<tr><td colspan="8" class="muted center">暂无规则</td></tr>'}</tbody></table></div></article>`).join('');
+  $('#fee-rules-container').innerHTML = markets.map(market => `<article class="fee-market-card${market.key === 'hk' ? ' fee-market-card--waiver' : ''}"><div class="fee-market-head"><div><h3>${market.title}</h3><small>${market.subtitle}</small></div><div class="fee-market-side">${market.key === 'hk' ? '<label class="fee-waiver-limit"><span>每月免收交易额</span><span class="field-wrap"><input id="fee-waiver-limit-hk" class="fee-input" type="number" min="0" step="any" value="' + escapeAttr(plainNumber(state.feeWaiverLimits?.hk || 0)) + '"><span class="field-currency">HKD</span></span></label>' : ''}<small>生效日期由服务器管理</small></div></div>${market.key === 'hk' ? '<p class="fee-waiver-usage" id="fee-waiver-usage-hk">本月已用 -- · 剩余 --</p>' : ''}${market.key === 'hk' ? '<p class="fee-waiver-note">勾选「额度内免收」的费用，跨线那一笔整笔免收，下一笔起按原方式计费；每月 1 日 00:00 重置；填 0 表示不限制。</p>' : ''}<div class="table-scroll"><table class="fee-table"><thead><tr><th>费用项目</th><th>方向</th><th>收费方式</th><th>费率 / 金额</th><th>最低收费</th><th>最高收费</th><th>取整</th>${market.key === 'hk' ? '<th>额度内免收</th>' : ''}</tr></thead><tbody>${(state.feeDisplay[market.key] || []).map((entry, index) => { const rule = entry.rep || {}; const isRate = ['rate', 'ratio', 'ratio_min', 'ratio_min_max'].includes(rule.calc_type) || rule.type === 'rate' || rule.type === 'ratio'; const dir = entry.both ? '双向' : entry.sides[0] === 'sell' ? '卖出' : '买入'; return `<tr data-market="${market.key}" data-index="${index}"><td data-label="费用项目">${escapeHtml(entry.name)}</td><td data-label="方向">${dir}</td><td data-label="收费方式"><select class="fee-select fee-type"><option value="zero" ${rule.calc_type === 'zero' || rule.type === 'none' ? 'selected' : ''}>0 / 不收取</option><option value="fixed" ${rule.calc_type === 'fixed' || rule.type === 'fixed' ? 'selected' : ''}>固定金额</option><option value="rate" ${isRate ? 'selected' : ''}>按比例</option><option value="included" ${rule.included || rule.type === 'included' ? 'selected' : ''}>已包含</option></select></td><td data-label="费率 / 金额"><input class="fee-input fee-value" type="number" step="any" min="0" value="${escapeAttr(plainNumber(isRate ? rule.rate ?? 0 : rule.fixed_amount ?? rule.amount ?? rule.value ?? 0))}"></td><td data-label="最低收费"><input class="fee-input fee-min" type="number" step="any" min="0" value="${escapeAttr(plainNumber(rule.min_fee ?? rule.minimum ?? 0))}"></td><td data-label="最高收费"><input class="fee-input fee-max" type="number" step="any" min="0" value="${escapeAttr(plainNumber(rule.max_fee ?? rule.maximum ?? 0))}"></td><td data-label="取整"><select class="fee-select fee-round"><option value="cent">按分</option><option value="integer_up" ${rule.rounding === 'integer_up' || rule.rounding === 'ceil' ? 'selected' : ''}>向上取整</option><option value="floor" ${rule.rounding === 'floor' ? 'selected' : ''}>向下取整</option><option value="ceil_unit" ${rule.rounding === 'ceil_unit' || rule.rounding === 'ceil_dollar' ? 'selected' : ''}>向上取整到元</option></select></td>${market.key === 'hk' ? '<td data-label="额度内免收"><label class="fee-waive"><input class="fee-waived" type="checkbox" ' + (rule.waived ? 'checked' : '') + '><span>额度内免收</span></label></td>' : ''}</tr>`; }).join('') || '<tr><td colspan="' + (market.key === 'hk' ? 8 : 7) + '" class="muted center">暂无规则</td></tr>'}</tbody></table></div></article>`).join('');
 }
 
 async function saveSettings() {
@@ -136,19 +135,56 @@ async function saveSettings() {
       const display = state.feeDisplay[market] || [];
       $$(`tr[data-market="${market}"]`).forEach(row => { const entry = display[Number(row.dataset.index)] || { name: '', sides: ['buy'], configs: {} }; const type = $('.fee-type', row).value; const value = Math.max(0, Number($('.fee-value', row).value || 0)); const minimum = Math.max(0, Number($('.fee-min', row).value || 0)); const maximum = Math.max(0, Number($('.fee-max', row).value || 0)); $('.fee-value', row).value = value; $('.fee-min', row).value = minimum; $('.fee-max', row).value = maximum; const rounding = $('.fee-round', row).value; const waived = !!$('.fee-waived', row)?.checked; const rateCalc = minimum > 0 && maximum > 0 ? 'ratio_min_max' : minimum > 0 ? 'ratio_min' : maximum > 0 ? 'ratio_max' : 'ratio'; for (const side of entry.sides) { const old = entry.configs[side] || entry.rep || {}; rows.push({ ...old, calc_type: type === 'rate' ? rateCalc : type, rate: type === 'rate' ? plainNumber(value) : 0, fixed_amount: type === 'fixed' ? plainNumber(value) : 0, min_fee: plainNumber(minimum), max_fee: plainNumber(maximum), rounding, included: type === 'included', waived, side, name: entry.name }); } });
       if (!rows.length) continue;
-      await request('/api/fees', { method: 'PUT', body: { market: market === 'a' ? 'A' : 'HK', rules: rows } });
+      const waiverLimit = market === 'hk' ? Math.max(0, Number($('#fee-waiver-limit-hk')?.value || 0)) : null;
+      const body = { market: market === 'a' ? 'A' : 'HK', rules: rows };
+      if (waiverLimit != null) body.waiver_limit = waiverLimit;
+      await request('/api/fees', { method: 'PUT', body });
       state.feeRules[market] = rows;
       state.feeDisplay[market] = mergeFeeSides(rows);
+      if (waiverLimit != null) state.feeWaiverLimits.hk = waiverLimit;
     }
     await request('/api/settings', { method: 'PUT', body: { cost_method: $('#cost-method').value } });
+    invalidateBoard();
     toast('设置已保存');
     renderFeeRules();
     renderFeePreview();
     await loadDashboard();
+    renderFeePreview();
+    loadFeeWaiverUsage();
   } catch (error) { toast(error.message, true); }
 }
 
-function openSettings() { openModal('#settings-modal'); renderFeeRules(); }
+function syncFeeWaiverUsage() {
+  const el = $('#fee-waiver-usage-hk');
+  if (!el) return;
+  const input = $('#fee-waiver-limit-hk');
+  const limit = Math.max(0, Number(input?.value || state.feeWaiverLimits?.hk || 0));
+  const date = beijingToday();
+  const usage = state.feeUsage?.HK;
+  const used = usage && usage.date === date ? Number(usage.used) : null;
+  if (used == null) { el.textContent = '本月已用 -- · 剩余 -- · 本年交易 -- 次'; return; }
+  const remaining = limit > 0 ? Math.max(limit - used, 0) : null;
+  const yearText = Number(usage.yearRequired || 0) > 0 ? ` · 本年港股交易 ${Number(usage.yearTrades || 0)} / ${Number(usage.yearRequired)} 次` : '';
+  el.textContent = `本月（${date.slice(0, 7)}）已用 ${money(used, 'HKD')}${remaining == null ? ' · 不限额度' : ` · 剩余 ${money(remaining, 'HKD')}`}${yearText}`;
+}
+
+async function loadFeeWaiverUsage() {
+  const el = $('#fee-waiver-usage-hk');
+  if (!el) return;
+  el.textContent = '本月已用 -- · 剩余 -- · 本年交易 -- 次';
+  try {
+    const date = beijingToday();
+    const data = await request(`/api/fees/usage?market=HK&date=${encodeURIComponent(date)}`);
+    state.feeUsage.HK = {
+      date, limit: Number(data.limit || 0), used: Number(data.used || 0),
+      yearTrades: Number(data.year_trades || 0), yearRequired: Number(data.year_required || 0),
+    };
+    state.feeWaiverLimits.hk = Number(data.limit || 0);
+    syncFeeWaiverUsage();
+  } catch { /* 保持占位，下一次打开设置时重试 */ }
+}
+
+function openSettings() { openModal('#settings-modal'); renderFeeRules(); loadFeeWaiverUsage(); }
 
 const AUDIT_PAGE_SIZE = 20;
 const AUDIT_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];

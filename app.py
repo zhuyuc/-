@@ -259,7 +259,7 @@ def managed_connect(path: Path):
         conn.close()
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 12
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = []
 
 
@@ -404,6 +404,86 @@ def migrate_fee_waived(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE fee_rules ADD COLUMN waived INTEGER NOT NULL DEFAULT 0")
 
 
+@migration(9)
+def migrate_realized_follows_cost_method(conn: sqlite3.Connection) -> None:
+    """2026-11-03：移动加权/FIFO 的已实现改为按分摊成本计算，重算存量成交的派生列。"""
+    recalculate_all(conn)
+
+
+@migration(10)
+def migrate_fee_waiver_limits(conn: sqlite3.Connection) -> None:
+    """2026-11-05：不收费项目按账户每月交易额免收；港股默认 25 万港币额度。"""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS fee_waiver_limits (
+            market TEXT PRIMARY KEY CHECK(market IN ('A','HK')),
+            monthly_limit TEXT NOT NULL DEFAULT '0'
+        );
+        INSERT OR IGNORE INTO fee_waiver_limits(market, monthly_limit) VALUES ('A','0'), ('HK','250000');
+        """
+    )
+
+
+@migration(11)
+def migrate_fee_trade_baselines(conn: sqlite3.Connection) -> None:
+    """2026-11-12：年度港股成交笔数可带一个初始基数（补录系统外历史交易）。"""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS fee_trade_baselines (
+            market TEXT NOT NULL CHECK(market IN ('A','HK')),
+            year TEXT NOT NULL,
+            baseline INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (market, year)
+        );
+        """
+    )
+
+
+@migration(12)
+def migrate_monthly_fee_charges(conn: sqlite3.Connection) -> None:
+    """港币月费按月防重；资金流水支持余额校准与月费类型。"""
+    settings_row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='settings'").fetchone()
+    if settings_row and "'hk_monthly_fee_start'" not in (settings_row["sql"] or ""):
+        conn.executescript(
+            """
+            CREATE TABLE settings_migrating (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                CHECK (key IN ('cost_method', 'cash_started_at', 'hk_monthly_fee_start', 'hk_monthly_fee_amount'))
+            );
+            INSERT INTO settings_migrating(key, value) SELECT key, value FROM settings;
+            DROP TABLE settings;
+            ALTER TABLE settings_migrating RENAME TO settings;
+            """
+        )
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='cash_entries'").fetchone()
+    if row and "'monthly_fee'" not in (row["sql"] or ""):
+        conn.executescript(
+            """
+            CREATE TABLE cash_entries_migrating (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                currency TEXT NOT NULL CHECK(currency IN ('CNY','HKD')),
+                kind TEXT NOT NULL CHECK(kind IN ('deposit','withdraw','adjustment','monthly_fee')),
+                amount TEXT NOT NULL,
+                note TEXT,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO cash_entries_migrating(id, currency, kind, amount, note, created_at)
+            SELECT id, currency, kind, amount, note, created_at FROM cash_entries;
+            DROP TABLE cash_entries;
+            ALTER TABLE cash_entries_migrating RENAME TO cash_entries;
+            CREATE INDEX IF NOT EXISTS idx_cash_entries_created ON cash_entries(created_at DESC, id DESC);
+            """
+        )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS monthly_fee_charges (
+            fee_month TEXT PRIMARY KEY,
+            amount TEXT NOT NULL,
+            charged_at TEXT NOT NULL
+        )"""
+    )
+
+
 PLAN_KNOWN_SIDES = {"buy_first": "buy", "sell_first": "sell"}
 PLAN_KNOWN_WINDOW_DAYS = 7
 
@@ -520,7 +600,7 @@ def plan_payload_with_links(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[
 def insert_trade_record(conn: sqlite3.Connection, security: sqlite3.Row, side: str, qty: Decimal, gross: Decimal,
                         unit: Decimal, trade_date: str, broker_order_id: Any = None) -> tuple[int, list[dict[str, Any]]]:
     """写入一笔有效成交（费用快照、持仓重算、审计、关注状态），不 commit，由调用方收尾。"""
-    details = calculate_fees(conn, market_from_security(security), side, gross, qty)
+    details = calculate_fees(conn, market_from_security(security), side, gross, qty, trade_date=trade_date)
     for detail in details:
         detail["currency"] = security["currency"]
     fee_total = sum((decimal(item["amount"]) for item in details), DECIMAL_ZERO)
@@ -600,6 +680,49 @@ def cash_balance(conn: sqlite3.Connection, currency: str) -> Decimal:
     return balance
 
 
+def apply_hk_monthly_fee(conn: sqlite3.Connection, today: str | None = None) -> list[str]:
+    """按账户配置补记港币月费；monthly_fee_charges 保证每个自然月最多入账一次。"""
+    settings = {row["key"]: row["value"] for row in conn.execute(
+        "SELECT key, value FROM settings WHERE key IN ('hk_monthly_fee_start', 'hk_monthly_fee_amount')"
+    )}
+    start = settings.get("hk_monthly_fee_start", "")
+    amount = decimal(settings.get("hk_monthly_fee_amount"), DECIMAL_ZERO)
+    if not re.fullmatch(r"\d{4}-\d{2}", start) or amount <= 0:
+        return []
+    year, month = map(int, start.split("-"))
+    current = (today or market_today().isoformat())[:7]
+    if not re.fullmatch(r"\d{4}-\d{2}", current):
+        return []
+    end_year, end_month = map(int, current.split("-"))
+    if not (1 <= month <= 12 and 1 <= end_month <= 12):
+        return []
+    charged: list[str] = []
+    amount_text = str(amount.quantize(Decimal("0.001")))
+    while (year, month) <= (end_year, end_month):
+        fee_month = f"{year:04d}-{month:02d}"
+        inserted = conn.execute(
+            "INSERT OR IGNORE INTO monthly_fee_charges(fee_month, amount, charged_at) VALUES (?, ?, ?)",
+            (fee_month, amount_text, now_iso()),
+        )
+        if inserted.rowcount:
+            charged_at = datetime(year, month, 1, tzinfo=MARKET_TZ).astimezone(timezone.utc).isoformat(timespec="seconds")
+            note = f"{year:04d}年{month:02d}月港股月费"
+            conn.execute(
+                "INSERT INTO cash_entries(currency, kind, amount, note, created_at) VALUES ('HKD', 'monthly_fee', ?, ?, ?)",
+                (amount_text, note, charged_at),
+            )
+            conn.execute(
+                "INSERT INTO audit_logs(action, detail, created_at) VALUES ('cash_monthly_fee', ?, ?)",
+                (json.dumps({"currency": "HKD", "kind": "monthly_fee", "amount": amount_text, "fee_month": fee_month}, ensure_ascii=False), now_iso()),
+            )
+            charged.append(fee_month)
+        month += 1
+        if month == 13:
+            year += 1
+            month = 1
+    return charged
+
+
 def schema_version(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT MAX(version) AS version FROM schema_version").fetchone()
     return int(row["version"] or 0) if row and row["version"] is not None else 0
@@ -632,8 +755,56 @@ def init_index() -> None:
                 created_at TEXT NOT NULL,
                 last_login_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                account_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_sessions_account ON sessions(account_id);
             """
         )
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_iso(),))
+
+
+SESSION_COOKIE_MAX_AGE = 30 * 24 * 3600
+
+
+def session_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def store_session(token: str, account_id: int) -> None:
+    created_at = now_iso()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(timespec="seconds")
+    with managed_connect(INDEX_DB) as index:
+        index.execute(
+            "INSERT OR REPLACE INTO sessions(token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (session_token_hash(token), account_id, created_at, expires_at),
+        )
+
+
+def delete_session(token: str) -> None:
+    with managed_connect(INDEX_DB) as index:
+        index.execute("DELETE FROM sessions WHERE token_hash = ?", (session_token_hash(token),))
+
+
+def session_account_id(token_value: str) -> int | None:
+    with SESSIONS_LOCK:
+        account_id = SESSIONS.get(token_value)
+    if account_id is not None:
+        return account_id
+    with managed_connect(INDEX_DB) as index:
+        row = index.execute(
+            "SELECT account_id FROM sessions WHERE token_hash = ? AND expires_at > ?",
+            (session_token_hash(token_value), now_iso()),
+        ).fetchone()
+    if not row:
+        return None
+    account_id = row["account_id"]
+    with SESSIONS_LOCK:
+        SESSIONS[token_value] = account_id
+    return account_id
 
 
 def init_account(path: Path) -> None:
@@ -644,7 +815,7 @@ def init_account(path: Path) -> None:
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
-                CHECK (key IN ('cost_method', 'cash_started_at'))
+                CHECK (key IN ('cost_method', 'cash_started_at', 'hk_monthly_fee_start', 'hk_monthly_fee_amount'))
             );
             CREATE TABLE IF NOT EXISTS schema_version (
                 version INTEGER PRIMARY KEY,
@@ -709,7 +880,7 @@ def init_account(path: Path) -> None:
             CREATE TABLE IF NOT EXISTS cash_entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 currency TEXT NOT NULL CHECK(currency IN ('CNY','HKD')),
-                kind TEXT NOT NULL CHECK(kind IN ('deposit','withdraw')),
+                kind TEXT NOT NULL CHECK(kind IN ('deposit','withdraw','adjustment','monthly_fee')),
                 amount TEXT NOT NULL,
                 note TEXT,
                 created_at TEXT NOT NULL
@@ -918,36 +1089,69 @@ def fetch_live_prices(security_ids: Iterable[str]) -> dict[str, str]:
 
 
 MARKET_CAP_FIELD = 45
+MARKET_CAP_CACHE: dict[str, tuple[float, str | None]] = {}
+MARKET_CAP_LOCK = threading.Lock()
+MARKET_CAP_TTL = 300
+MARKET_CAP_FAIL_TTL = 60
 
 
 def fetch_market_caps(security_ids: Iterable[str]) -> dict[str, str]:
-    """公司总市值（亿元），取腾讯行情第 45 字段；A 股与港股同位。"""
-    symbol_to_id = {}
-    for security_id in security_ids:
-        symbol = tencent_symbol(security_id)
-        if symbol:
-            symbol_to_id[symbol] = security_id
-    if not symbol_to_id:
+    """公司总市值（亿元），取腾讯行情第 45 字段；5 分钟内复用缓存，失败 60 秒内不重试。"""
+    ids = list(dict.fromkeys(security_ids))
+    if not ids:
         return {}
-    request = Request(TENCENT_QUOTE_URL + ",".join(symbol_to_id), headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(request, timeout=6) as response:
-        text = response.read().decode("gbk", errors="ignore")
-    caps: dict[str, str] = {}
-    for line in text.split(";"):
-        line = line.strip()
-        if '="' not in line:
-            continue
-        symbol = line.split("=", 1)[0].removeprefix("v_")
-        fields = line.split('="', 1)[1].rstrip('"').split("~")
-        if symbol not in symbol_to_id or len(fields) <= MARKET_CAP_FIELD:
-            continue
+    now = time.monotonic()
+    with MARKET_CAP_LOCK:
+        caps: dict[str, str] = {}
+        missing: list[str] = []
+        for security_id in ids:
+            entry = MARKET_CAP_CACHE.get(security_id)
+            if entry and now - entry[0] < (MARKET_CAP_TTL if entry[1] is not None else MARKET_CAP_FAIL_TTL):
+                if entry[1] is not None:
+                    caps[security_id] = entry[1]
+            else:
+                missing.append(security_id)
+        if not missing:
+            return caps
+        symbol_to_id = {}
+        for security_id in missing:
+            symbol = tencent_symbol(security_id)
+            if symbol:
+                symbol_to_id[symbol] = security_id
+        if not symbol_to_id:
+            return caps
+        request = Request(TENCENT_QUOTE_URL + ",".join(symbol_to_id), headers={"User-Agent": "Mozilla/5.0"})
         try:
-            value = decimal(fields[MARKET_CAP_FIELD])
-        except ValueError:
-            continue
-        if value > 0:
-            caps[symbol_to_id[symbol]] = format(value, "f")
-    return caps
+            with urlopen(request, timeout=2) as response:
+                text = response.read().decode("gbk", errors="ignore")
+        except Exception as error:
+            for security_id in missing:
+                MARKET_CAP_CACHE[security_id] = (now, None)
+            logger.warning("公司总市值获取失败（%d 只）：%s", len(missing), error)
+            return caps
+        found: set[str] = set()
+        for line in text.split(";"):
+            line = line.strip()
+            if '="' not in line:
+                continue
+            symbol = line.split("=", 1)[0].removeprefix("v_")
+            fields = line.split('="', 1)[1].rstrip('"').split("~")
+            if symbol not in symbol_to_id or len(fields) <= MARKET_CAP_FIELD:
+                continue
+            try:
+                value = decimal(fields[MARKET_CAP_FIELD])
+            except ValueError:
+                continue
+            if value > 0:
+                security_id = symbol_to_id[symbol]
+                value_text = format(value, "f")
+                caps[security_id] = value_text
+                MARKET_CAP_CACHE[security_id] = (now, value_text)
+                found.add(security_id)
+        for security_id in missing:
+            if security_id not in found:
+                MARKET_CAP_CACHE[security_id] = (now, None)
+        return caps
 
 
 def attach_market_caps(items: list[dict[str, Any]], key: str = "security_id") -> None:
@@ -1364,47 +1568,106 @@ def round_fee(value: Decimal, rounding: str) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def calculate_fees(conn: sqlite3.Connection, market: str, side: str, gross: Decimal, qty: Decimal) -> list[dict[str, str]]:
+def fee_group(market: str) -> str:
+    return "HK" if str(market or "").upper() == "HK" else "A"
+
+
+def fee_waiver_limit(conn: sqlite3.Connection, group: str) -> Decimal:
+    row = conn.execute("SELECT monthly_limit FROM fee_waiver_limits WHERE market = ?", (group,)).fetchone()
+    return decimal(row["monthly_limit"], DECIMAL_ZERO) if row is not None else DECIMAL_ZERO
+
+
+def fee_year_trade_count(conn: sqlite3.Connection, group: str, trade_date: str) -> int:
+    year = str(trade_date or "")[:4]
+    if not re.fullmatch(r"\d{4}", year):
+        return 0
+    currency = "HKD" if group == "HK" else "CNY"
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM trades WHERE voided = 0 AND currency = ? AND trade_date LIKE ?",
+        (currency, f"{year}-%"),
+    ).fetchone()
+    baseline = conn.execute(
+        "SELECT baseline FROM fee_trade_baselines WHERE market = ? AND year = ?",
+        (group, year),
+    ).fetchone()
+    return (int(row["n"]) if row is not None else 0) + (int(baseline["baseline"]) if baseline is not None else 0)
+
+
+def fee_monthly_used(conn: sqlite3.Connection, group: str, trade_date: str, exclude_trade_id: int | None = None) -> Decimal:
+    """同账户同币种、成交日期所在月份、当前成交之前的累计交易金额。"""
+    if not trade_date:
+        return DECIMAL_ZERO
+    month = str(trade_date)[:7]
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        return DECIMAL_ZERO
+    currency = "HKD" if group == "HK" else "CNY"
+    rows = conn.execute(
+        "SELECT id, trade_date, gross_amount FROM trades WHERE voided = 0 AND currency = ? AND trade_date LIKE ?",
+        (currency, f"{month}-%"),
+    ).fetchall()
+    used = DECIMAL_ZERO
+    for row in rows:
+        date = str(row["trade_date"])
+        if date < trade_date or (date == trade_date and (exclude_trade_id is None or row["id"] < exclude_trade_id)):
+            used += decimal(row["gross_amount"])
+    return used
+
+
+def fee_rule_amount(row: sqlite3.Row, base: Decimal, qty: Decimal) -> tuple[Decimal, str, str, Decimal]:
+    calc_type = row["calc_type"]
+    rate = decimal(row["rate"], DECIMAL_ZERO)
+    fixed = decimal(row["fixed_amount"], DECIMAL_ZERO)
+    minimum = decimal(row["min_fee"], DECIMAL_ZERO)
+    maximum = decimal(row["max_fee"], DECIMAL_ZERO)
+    included = bool(row["included"])
+    if included or calc_type == "zero":
+        return DECIMAL_ZERO, ("included" if included else "not_charged"), ("已包含在佣金中" if included else "未收取"), (qty if calc_type == "fixed" else base)
+    if calc_type == "fixed":
+        return fixed, "charged", f"固定 {fixed}", qty
+    raw = base * rate
+    if calc_type in ("ratio_min", "ratio_min_max"):
+        raw = max(raw, minimum)
+    if calc_type in ("ratio_max", "ratio_min_max") and maximum > 0:
+        raw = min(raw, maximum)
+    amount = round_fee(raw, row["rounding"])
+    formula = f"{base} × {rate}"
+    if minimum > 0 and calc_type in ("ratio_min", "ratio_min_max"):
+        formula = f"max({formula}, {minimum})"
+    return amount, "charged", formula, base
+
+
+def calculate_fees(conn: sqlite3.Connection, market: str, side: str, gross: Decimal, qty: Decimal, trade_date: str | None = None, exclude_trade_id: int | None = None, monthly_used_override: Decimal | None = None) -> list[dict[str, str]]:
     rows = conn.execute(
         "SELECT * FROM fee_rules WHERE market = ? AND side = ? AND enabled = 1 ORDER BY id", (market, side)
     ).fetchall()
+    group = fee_group(market)
+    limit = fee_waiver_limit(conn, group) if trade_date else DECIMAL_ZERO
+    used = (monthly_used_override if monthly_used_override is not None else fee_monthly_used(conn, group, trade_date, exclude_trade_id)) if limit > 0 else DECIMAL_ZERO
     result: list[dict[str, str]] = []
     for row in rows:
         calc_type = row["calc_type"]
-        rate = decimal(row["rate"], DECIMAL_ZERO)
-        fixed = decimal(row["fixed_amount"], DECIMAL_ZERO)
-        minimum = decimal(row["min_fee"], DECIMAL_ZERO)
-        maximum = decimal(row["max_fee"], DECIMAL_ZERO)
-        included = bool(row["included"])
         waived = bool(row["waived"]) if "waived" in row.keys() else False
-        if waived:
+        if waived and limit > 0 and calc_type != "zero" and not bool(row["included"]):
+            if used < limit:
+                amount = DECIMAL_ZERO
+                status = "not_charged"
+                formula = "跨线交易免收" if used + gross > limit else "月额度内免收"
+                base_amount = gross
+            else:
+                amount, status, formula, base_amount = fee_rule_amount(row, gross, qty)
+                formula = f"月额度已用完；{formula}"
+        elif waived:
             amount = DECIMAL_ZERO
             status = "not_charged"
             formula = "未收取"
-        elif included or calc_type == "zero":
-            amount = DECIMAL_ZERO
-            status = "included" if included else "not_charged"
-            formula = "已包含在佣金中" if included else "未收取"
-        elif calc_type == "fixed":
-            amount = fixed
-            formula = f"固定 {fixed}"
-            status = "charged"
+            base_amount = gross if calc_type != "fixed" else qty
         else:
-            raw = gross * rate
-            if calc_type in ("ratio_min", "ratio_min_max"):
-                raw = max(raw, minimum)
-            if calc_type in ("ratio_max", "ratio_min_max") and maximum > 0:
-                raw = min(raw, maximum)
-            amount = round_fee(raw, row["rounding"])
-            formula = f"{gross} × {rate}"
-            if minimum > 0 and calc_type in ("ratio_min", "ratio_min_max"):
-                formula = f"max({formula}, {minimum})"
-            status = "charged"
+            amount, status, formula, base_amount = fee_rule_amount(row, gross, qty)
         result.append(
             {
                 "name": row["name"],
                 "calc_type": calc_type,
-                "base_amount": money(gross if calc_type != "fixed" else qty),
+                "base_amount": money(base_amount),
                 "formula": formula,
                 "amount": money(amount),
                 "currency": "",
@@ -1418,7 +1681,7 @@ def _fee_total(conn: sqlite3.Connection, market: str, side: str, gross: Decimal,
     return sum((decimal(line["amount"]) for line in calculate_fees(conn, market, side, gross, qty)), DECIMAL_ZERO)
 
 
-def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction: str, qty: Decimal, known_gross: Decimal, target_type: str, target_value: Decimal, enforce_holdings: bool = True) -> dict[str, Any]:
+def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction: str, qty: Decimal, known_gross: Decimal, target_type: str, target_value: Decimal, enforce_holdings: bool = True, known_fees_override: Decimal | None = None, known_lines_override: list[dict[str, Any]] | None = None, fee_date: str | None = None) -> dict[str, Any]:
     """已知一条腿的数量与毛金额；另一腿价格由目标维度正算得出（比率=相对已知价的百分比，金额=每股成交价），再正算费用与净收益。不做任何反解。"""
     market = market_from_security(security)
     known_side = "buy" if direction == "buy_first" else "sell"
@@ -1427,8 +1690,13 @@ def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction:
         qty_now = recalculate_security(conn, security["security_id"], persist=False)[0]
         if qty > qty_now:
             raise AppError(f"做T卖出数量超过当前持仓（可卖 {quantity_text(qty_now)}）")
-    known_lines = calculate_fees(conn, market, known_side, known_gross, qty)
-    known_fees = sum((decimal(line["amount"]) for line in known_lines), DECIMAL_ZERO)
+    monthly_used = fee_monthly_used(conn, fee_group(market), fee_date) if fee_date else None
+    if known_fees_override is None:
+        known_lines = calculate_fees(conn, market, known_side, known_gross, qty, trade_date=fee_date, monthly_used_override=monthly_used)
+        known_fees = sum((decimal(line["amount"]) for line in known_lines), DECIMAL_ZERO)
+    else:
+        known_fees = known_fees_override
+        known_lines = known_lines_override or []
     if known_side == "buy":
         base = known_gross + known_fees
     else:
@@ -1447,7 +1715,10 @@ def solve_round_trip(conn: sqlite3.Connection, security: sqlite3.Row, direction:
     if other_unit <= 0:
         raise AppError("成交价必须大于 0")
     solved_gross = other_unit * qty
-    other_lines = calculate_fees(conn, market, other_side, solved_gross, qty)
+    target_used = None
+    if fee_date:
+        target_used = (monthly_used or DECIMAL_ZERO) + (known_gross if known_fees_override is None else DECIMAL_ZERO)
+    other_lines = calculate_fees(conn, market, other_side, solved_gross, qty, trade_date=fee_date, monthly_used_override=target_used)
     other_fees = sum((decimal(line["amount"]) for line in other_lines), DECIMAL_ZERO)
     target_amount = (solved_gross - other_fees) - base if known_side == "buy" else base - (solved_gross + other_fees)
     round_rate = (known_fees + other_fees) / known_gross if known_gross else DECIMAL_ZERO
@@ -1565,6 +1836,25 @@ def plan_skip_legs(conn: sqlite3.Connection, plan_id: int, direction: str, qty: 
     return skip
 
 
+def linked_leg_trade(conn: sqlite3.Connection, plan_id: int, leg: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT t.* FROM t_plan_links l JOIN trades t ON t.id = l.trade_id "
+        "WHERE l.plan_id = ? AND l.leg = ? AND t.voided = 0",
+        (plan_id, leg),
+    ).fetchone()
+
+
+def trade_fee_lines(conn: sqlite3.Connection, trade_id: int) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT name, calc_type, base_amount, formula, amount, currency, status "
+            "FROM trade_fee_details WHERE trade_id = ? ORDER BY id",
+            (trade_id,),
+        ).fetchall()
+    ]
+
+
 def close_plan_from_links(conn: sqlite3.Connection, plan: sqlite3.Row, links: dict[str, sqlite3.Row] | None = None, stamp: str | None = None) -> sqlite3.Row:
     """两腿都关联到真实成交后，直接用两笔成交的快照回填并关闭计划。"""
     links = links if links is not None else plan_links_map(conn, plan["id"])
@@ -1630,6 +1920,8 @@ AUDIT_ACTION_META = {
     "t_plan_reopen": ("overview", "做T计划恢复"),
     "cash_entry_create": ("overview", "入金 / 出金"),
     "cash_entry_delete": ("overview", "撤销资金记录"),
+    "cash_balance_calibrate": ("overview", "港币现金校准"),
+    "cash_monthly_fee": ("overview", "港股月费扣款"),
     "watch_create": ("watch", "新增关注"),
     "watch_update": ("watch", "修改关注"),
     "watch_remove": ("watch", "移除关注"),
@@ -1713,9 +2005,13 @@ def audit_log_summary(conn: sqlite3.Connection, action: str, detail: dict[str, A
         parts.insert(0, f"{row['name']} {row['code']}".strip() if row else str(security_id))
     if "cost_method" in detail:
         parts.append(f"成本算法 {AUDIT_COST_METHOD_LABELS.get(detail['cost_method'], detail['cost_method'])}")
-    if detail.get("kind") in ("deposit", "withdraw") and detail.get("currency") in CASH_CURRENCIES:
-        label = "入金" if detail["kind"] == "deposit" else "出金"
+    if detail.get("kind") in ("deposit", "withdraw", "adjustment", "monthly_fee") and detail.get("currency") in CASH_CURRENCIES:
+        label = {"deposit": "入金", "withdraw": "出金", "adjustment": "余额校准", "monthly_fee": "月费"}[detail["kind"]]
         parts.append(f"{CURRENCY_LABELS.get(detail['currency'], detail['currency'])} {label} {money(decimal(detail.get('amount')))}")
+    if detail.get("fee_month"):
+        parts.append(f"扣款月份 {detail['fee_month']}")
+    if detail.get("target_balance") is not None:
+        parts.append(f"校准后可用 {money(decimal(detail['target_balance']))}")
     if "executed" in detail:
         parts.append("已执行" if detail["executed"] else "未执行")
     return " · ".join(parts)
@@ -1742,6 +2038,7 @@ def recalculate_security(conn: sqlite3.Connection, security_id: str, persist: bo
     realized_total = DECIMAL_ZERO
     invested = DECIMAL_ZERO
     lots: list[dict[str, Decimal]] = []
+    realized_by_sell: dict[int, Decimal] = {}
     trades = active_trades(conn, security_id)
     for trade in trades:
         trade_qty = decimal(trade["quantity"])
@@ -1788,9 +2085,14 @@ def recalculate_security(conn: sqlite3.Connection, security_id: str, persist: bo
                     trade_qty -= take
                 lots = [lot for lot in lots if lot["quantity"] > 0]
             qty -= decimal(trade["quantity"])
-            # 摊薄口径下卖出净额全额冲减剩余成本，成本价随每次卖出下降
-            remaining_cost -= sell_net if method == "diluted" else allocated
-    realized_by_sell = round_trip_realized(trades)
+            if method == "diluted":
+                # 摊薄口径下卖出净额全额冲减剩余成本，已实现另按做T现金流计算
+                remaining_cost -= sell_net
+            else:
+                remaining_cost -= allocated
+                realized_by_sell[trade["id"]] = sell_net - allocated
+    if method == "diluted":
+        realized_by_sell = round_trip_realized(trades)
     for trade in trades:
         if trade["side"] != "sell":
             continue
@@ -1806,7 +2108,7 @@ def recalculate_security(conn: sqlite3.Connection, security_id: str, persist: bo
 
 
 def round_trip_realized(trades: list[sqlite3.Row]) -> dict[int, Decimal]:
-    """每笔卖出实际赚到的钱，与成本口径无关：卖出先平掉最近买入的筹码；卖出后再买回视为同一次做T，
+    """摊薄口径的每笔卖出已实现：卖出先平掉最近买入的筹码；卖出后再买回视为同一次做T，
     按这一卖一买配对并还原被卖掉的底仓；仓位清零即结算，之后的买入是新一轮建仓。"""
     lots: list[list[Decimal]] = []
     pending: list[dict[str, Any]] = []
@@ -1915,7 +2217,7 @@ def portfolio(conn: sqlite3.Connection) -> dict[str, Any]:
     total_by_currency: dict[str, Decimal] = {}
     market_dates = latest_price_dates(conn)
     for sec in conn.execute("SELECT * FROM securities ORDER BY security_id"):
-        qty, remaining, realized, _, invested = recalculate_security(conn, sec["security_id"], persist=False)
+        qty, remaining, realized, lots, invested = recalculate_security(conn, sec["security_id"], persist=False)
         price = latest_price(conn, sec["security_id"])
         last = decimal(price["price"]) if price else DECIMAL_ZERO
         value = qty * last if qty > 0 else DECIMAL_ZERO
@@ -1929,6 +2231,7 @@ def portfolio(conn: sqlite3.Connection) -> dict[str, Any]:
             "security_id": sec["security_id"], "code": sec["code"], "name": sec["name"],
             "exchange": sec["exchange"], "market": sec["market"], "currency": sec["currency"],
             "quantity": quantity_text(qty), "remaining_cost": money(remaining), "average_cost": price_text(remaining / qty if qty else DECIMAL_ZERO),
+            "lots": [{"quantity": quantity_text(lot["quantity"]), "cost": money(lot["cost"])} for lot in lots],
             "invested_cost": money(invested),
             "last_price": price_text(last), "price_date": price_meta["price_date"],
             "price_status": price_meta["price_status"], "price_stale": price_meta["price_stale"],
@@ -2144,10 +2447,7 @@ class TradingHandler(BaseHTTPRequestHandler):
     def _session_account(self, required: bool = True) -> sqlite3.Connection | None:
         cookie = SimpleCookie(self.headers.get("Cookie", ""))
         token = cookie.get("session_id")
-        account_id = None
-        if token:
-            with SESSIONS_LOCK:
-                account_id = SESSIONS.get(token.value)
+        account_id = session_account_id(token.value) if token else None
         if account_id is None:
             if required:
                 raise AppError("请先登录", 401)
@@ -2158,6 +2458,20 @@ class TradingHandler(BaseHTTPRequestHandler):
             raise AppError("账号不存在", 401)
         conn = connect(ROOT / account["db_path"])
         return conn
+
+    def _auth_hint(self) -> dict[str, Any] | None:
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        token = cookie.get("session_id")
+        if not token:
+            return None
+        account_id = session_account_id(token.value)
+        if account_id is None:
+            return None
+        with managed_connect(INDEX_DB) as index:
+            row = index.execute("SELECT username FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        if not row:
+            return None
+        return {"account": {"id": account_id, "username": row["username"]}}
 
     def _path(self) -> tuple[str, list[str]]:
         parsed = urlparse(self.path)
@@ -2182,12 +2496,25 @@ class TradingHandler(BaseHTTPRequestHandler):
         is_index = candidate == root / "index.html"
         if is_index:
             body = self._version_static_refs(body, root)
+            try:
+                hint = self._auth_hint()
+            except Exception as error:
+                logger.warning("读取登录提示失败：%s", error)
+                hint = None
+            if hint:
+                hint_json = json.dumps(hint, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+                script = ('<script>window.__AUTH_HINT__ = ' + hint_json + ';document.documentElement.classList.add("authed");</script>').encode("utf-8")
+                body = body.replace(b"</head>", script + b"</head>", 1)
+            cache_control = "no-cache, private"
+        else:
+            cache_control = "public, max-age=31536000, immutable"
         etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
-        cache_control = "no-cache" if is_index else "public, max-age=31536000, immutable"
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache_control)
+            if is_index:
+                self.send_header("Vary", "Cookie")
             self.end_headers()
             return True
         self.send_response(200)
@@ -2195,13 +2522,16 @@ class TradingHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
         self.send_header("ETag", etag)
+        if is_index:
+            self.send_header("Vary", "Cookie")
         self.end_headers()
         self.wfile.write(body)
         return True
 
     @staticmethod
     def _version_static_refs(body: bytes, root: Path) -> bytes:
-        """把首页里的 /static/* 引用补上文件版本，静态资源即可长期缓存。"""
+        """整包版本：任一静态文件变化，所有引用一起换版本，避免新旧文件混用。"""
+        version = str(max((item.stat().st_mtime_ns for item in root.rglob("*") if item.is_file()), default=0)).encode("ascii")
         def replace(match: re.Match[bytes]) -> bytes:
             attr, url = match.group(1), match.group(2)
             if b"?" in url:
@@ -2213,7 +2543,6 @@ class TradingHandler(BaseHTTPRequestHandler):
                 return match.group(0)
             if not target.is_file():
                 return match.group(0)
-            version = str(int(target.stat().st_mtime_ns)).encode("ascii")
             return attr + b'="' + url + b"?v=" + version + b'"'
         return re.sub(rb'(src|href)="(/static/[^"]+)"', replace, body)
 
@@ -2318,6 +2647,20 @@ class TradingHandler(BaseHTTPRequestHandler):
                         trade["fee_details"] = details.get(trade["id"], [])
                 attach_market_caps(trades)
                 self._send({"ok": True, "trades": trades, "total": total, "limit": limit, "offset": offset})
+            elif path == "/api/fees/usage":
+                market = str(query.get("market", ["HK"])[0]).upper()
+                group = "HK" if market in ("HK", "H") else "A"
+                trade_date = str(query.get("date", [""])[0]).strip()
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", trade_date):
+                    raise AppError("日期格式不正确")
+                limit = fee_waiver_limit(conn, group)
+                used = fee_monthly_used(conn, group, trade_date)
+                self._send({
+                    "ok": True, "market": group, "month": trade_date[:7],
+                    "limit": money(limit), "used": money(used), "remaining": money(max(limit - used, DECIMAL_ZERO)),
+                    "year": trade_date[:4], "year_trades": fee_year_trade_count(conn, group, trade_date),
+                    "year_required": 25 if group == "HK" else 0,
+                })
             elif path == "/api/fees" or fees_route:
                 suffix = fees_route["market"].upper() if fees_route else ""
                 market = query.get("market", [suffix])[0].upper()
@@ -2326,7 +2669,8 @@ class TradingHandler(BaseHTTPRequestHandler):
                 if market not in ("SH", "SZ", "BSE", "HK"):
                     raise AppError("市场参数无效")
                 rows = conn.execute("SELECT * FROM fee_rules WHERE market = ? ORDER BY side, id", (market,)).fetchall()
-                self._send({"ok": True, "market": "a" if suffix == "A" else market, "rules": [dict(row) for row in rows]})
+                group = fee_group(market)
+                self._send({"ok": True, "market": "a" if suffix == "A" else market, "rules": [dict(row) for row in rows], "waiver_limit": money(fee_waiver_limit(conn, group)), "waiver_group": group})
             elif path == "/api/settings":
                 self._send({"ok": True, "cost_method": cost_method(conn)})
             elif path == "/api/prices" or price_route:
@@ -2465,6 +2809,17 @@ class TradingHandler(BaseHTTPRequestHandler):
         try:
             path, query = self._path()
             body = self._body()
+            if path == "/api/client-error":
+                logger.warning(
+                    "CLIENT-ERROR source=%s message=%s url=%s ua=%s stack=%s",
+                    str(body.get("source") or "")[:40],
+                    str(body.get("message") or "")[:500],
+                    str(body.get("url") or "")[:300],
+                    str(body.get("ua") or "")[:200],
+                    str(body.get("stack") or "")[:2000],
+                )
+                self._send({"ok": True})
+                return
             if path == "/api/register":
                 username = str(body.get("username", "")).strip()
                 password = body.get("password", "")
@@ -2484,7 +2839,8 @@ class TradingHandler(BaseHTTPRequestHandler):
                 token = secrets.token_urlsafe(32)
                 with SESSIONS_LOCK:
                     SESSIONS[token] = account_id
-                self._send({"account": {"id": account_id, "username": username}}, 201, {"Set-Cookie": f"session_id={token}; Path=/; HttpOnly; SameSite=Lax"})
+                store_session(token, account_id)
+                self._send({"account": {"id": account_id, "username": username}}, 201, {"Set-Cookie": f"session_id={token}; Max-Age={SESSION_COOKIE_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"})
                 return
             if path == "/api/login":
                 username = str(body.get("username", "")).strip()
@@ -2498,7 +2854,8 @@ class TradingHandler(BaseHTTPRequestHandler):
                 token = secrets.token_urlsafe(32)
                 with SESSIONS_LOCK:
                     SESSIONS[token] = row["id"]
-                self._send({"account": {"id": row["id"], "username": row["username"]}}, 200, {"Set-Cookie": f"session_id={token}; Path=/; HttpOnly; SameSite=Lax"})
+                store_session(token, row["id"])
+                self._send({"account": {"id": row["id"], "username": row["username"]}}, 200, {"Set-Cookie": f"session_id={token}; Max-Age={SESSION_COOKIE_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"})
                 return
             if path == "/api/password/reset":
                 username = str(body.get("username", "")).strip()
@@ -2529,6 +2886,7 @@ class TradingHandler(BaseHTTPRequestHandler):
                 if cookie.get("session_id"):
                     with SESSIONS_LOCK:
                         SESSIONS.pop(cookie["session_id"].value, None)
+                    delete_session(cookie["session_id"].value)
                 self._send({"ok": True}, 200, {"Set-Cookie": "session_id=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
                 return
             conn = self._session_account()
@@ -2607,8 +2965,6 @@ class TradingHandler(BaseHTTPRequestHandler):
                 security = get_security(conn, security_id)
                 if security is None:
                     raise AppError("股票不存在")
-                if recalculate_security(conn, security_id)[0] <= 0:
-                    raise AppError("该股票当前没有持仓，不能做T")
                 try:
                     qty = decimal(body.get("quantity"))
                     known_gross = decimal(body.get("known_gross"))
@@ -2617,7 +2973,13 @@ class TradingHandler(BaseHTTPRequestHandler):
                     raise AppError(str(exc)) from exc
                 if qty <= 0 or known_gross <= 0 or target_value < 0:
                     raise AppError("数量与金额必须大于 0，目标不能为负")
+                known_side = "buy" if direction == "buy_first" else "sell"
+                other_side = "sell" if known_side == "buy" else "buy"
                 skip_legs: set[str] = set()
+                linked_known = None
+                same_known = False
+                known_fees_override = None
+                known_lines_override = None
                 raw_plan_id = body.get("plan_id")
                 if raw_plan_id not in (None, ""):
                     try:
@@ -2631,8 +2993,37 @@ class TradingHandler(BaseHTTPRequestHandler):
                         raise AppError("仅进行中的计划可以修改")
                     if edit_plan["security_id"] != security_id or edit_plan["direction"] != direction:
                         raise AppError("股票与方向不可修改")
+                    links = plan_links_map(conn, edit_plan_id)
+                    linked_known = linked_leg_trade(conn, edit_plan_id, "known") if links.get("known") is not None else None
+                    if linked_known is not None:
+                        if linked_known["side"] != known_side:
+                            raise AppError("已知交易关联的成交方向与计划不一致，请解除关联后重试")
+                        same_known = qty == decimal(linked_known["quantity"]) and known_gross == decimal(linked_known["gross_amount"])
+                        if same_known:
+                            qty = decimal(linked_known["quantity"])
+                            known_gross = decimal(linked_known["gross_amount"])
+                            known_fees_override = decimal(linked_known["fee_total"], DECIMAL_ZERO)
+                            known_lines_override = trade_fee_lines(conn, linked_known["id"])
+                    linked_target = linked_leg_trade(conn, edit_plan_id, "target") if links.get("target") is not None else None
+                    if linked_target is not None:
+                        if linked_target["side"] != other_side:
+                            raise AppError("目标腿关联的成交方向与计划不一致，请解除关联后重试")
+                        if qty != decimal(linked_target["quantity"]):
+                            raise AppError("目标腿已关联成交，数量不可修改；如需调整请先解除关联")
+                        if target_type != edit_plan["target_type"] or target_value != decimal(edit_plan["target_value"]):
+                            raise AppError("目标腿已关联成交，目标价不可修改；如需调整请先解除关联")
                     skip_legs = plan_skip_legs(conn, edit_plan_id, direction, qty)
-                solved = solve_round_trip(conn, security, direction, qty, known_gross, target_type, target_value, enforce_holdings=not body.get("preview"))
+                    if links.get("known") is not None and not same_known:
+                        skip_legs.discard("known")
+                if not same_known and recalculate_security(conn, security_id, persist=False)[0] <= 0:
+                    raise AppError("该股票当前没有持仓，不能做T")
+                solved = solve_round_trip(
+                    conn, security, direction, qty, known_gross, target_type, target_value,
+                    enforce_holdings=not body.get("preview") and not same_known,
+                    known_fees_override=known_fees_override,
+                    known_lines_override=known_lines_override,
+                    fee_date=date.today().isoformat(),
+                )
                 # 金额/目标价维度的目标值以取整后的可成交价为准，避免计划里价格与金额对不上
                 stored_target_value = target_value if target_type == "percent" else solved["solved_unit_price"]
                 cost_after = project_cost_after_round_trip(
@@ -2736,9 +3127,38 @@ class TradingHandler(BaseHTTPRequestHandler):
                     raise AppError(str(exc)) from exc
                 if qty <= 0 or known_gross <= 0 or target_value < 0:
                     raise AppError("数量与金额必须大于 0，目标不能为负")
-                solved = solve_round_trip(conn, security, plan["direction"], qty, known_gross, target_type, target_value)
-                stored_target_value = target_value if target_type == "percent" else solved["solved_unit_price"]
+                known_side = "buy" if plan["direction"] == "buy_first" else "sell"
+                links = plan_links_map(conn, plan_id)
+                linked_known = linked_leg_trade(conn, plan_id, "known") if links.get("known") is not None else None
+                same_known = False
+                known_fees_override = None
+                known_lines_override = None
+                if linked_known is not None:
+                    if linked_known["side"] != known_side:
+                        raise AppError("已知交易关联的成交方向与计划不一致，请解除关联后重试")
+                    same_known = qty == decimal(linked_known["quantity"]) and known_gross == decimal(linked_known["gross_amount"])
+                    if same_known:
+                        qty = decimal(linked_known["quantity"])
+                        known_gross = decimal(linked_known["gross_amount"])
+                        known_fees_override = decimal(linked_known["fee_total"], DECIMAL_ZERO)
+                        known_lines_override = trade_fee_lines(conn, linked_known["id"])
+                linked_target = linked_leg_trade(conn, plan_id, "target") if links.get("target") is not None else None
+                if linked_target is not None:
+                    if qty != decimal(linked_target["quantity"]):
+                        raise AppError("目标腿已关联成交，数量不可修改；如需调整请先解除关联")
+                    if target_type != plan["target_type"] or target_value != decimal(plan["target_value"]):
+                        raise AppError("目标腿已关联成交，目标价不可修改；如需调整请先解除关联")
                 linked_legs = plan_skip_legs(conn, plan_id, plan["direction"], qty)
+                if links.get("known") is not None and not same_known:
+                    linked_legs.discard("known")
+                solved = solve_round_trip(
+                    conn, security, plan["direction"], qty, known_gross, target_type, target_value,
+                    enforce_holdings=not same_known,
+                    known_fees_override=known_fees_override,
+                    known_lines_override=known_lines_override,
+                    fee_date=date.today().isoformat(),
+                )
+                stored_target_value = target_value if target_type == "percent" else solved["solved_unit_price"]
                 cost_after = project_cost_after_round_trip(
                     conn, plan["security_id"], plan["direction"], qty, known_gross, solved["known_fees"], solved["solved_gross"], solved["other_fees"],
                     skip_legs=linked_legs,
@@ -2753,14 +3173,13 @@ class TradingHandler(BaseHTTPRequestHandler):
                      money(solved["target_amount"]), cost_after["unit_before"], cost_after["unit_after"], plan_id),
                 )
                 unlinked = False
-                known_side = "buy" if plan["direction"] == "buy_first" else "sell"
                 for link in conn.execute(
-                    "SELECT l.id, l.trade_id, l.leg, t.quantity AS trade_quantity, t.side AS trade_side FROM t_plan_links l JOIN trades t ON t.id = l.trade_id WHERE l.plan_id = ?",
+                    "SELECT l.id, l.trade_id, l.leg, t.quantity AS trade_quantity, t.side AS trade_side, t.gross_amount AS trade_gross FROM t_plan_links l JOIN trades t ON t.id = l.trade_id WHERE l.plan_id = ?",
                     (plan_id,),
                 ).fetchall():
                     if link["leg"] != "known":
                         continue
-                    if link["trade_side"] == known_side and decimal(link["trade_quantity"]) == qty:
+                    if link["trade_side"] == known_side and decimal(link["trade_quantity"]) == qty and decimal(link["trade_gross"]) == known_gross:
                         continue
                     conn.execute("DELETE FROM t_plan_links WHERE id = ?", (link["id"],))
                     conn.execute("INSERT INTO audit_logs(action, detail, created_at) VALUES ('t_plan_unlink', ?, ?)", (json.dumps({"plan_id": plan_id, "trade_id": link["trade_id"], "leg": link["leg"], "plan_edit": True}, ensure_ascii=False), now_iso()))
@@ -2965,10 +3384,23 @@ class TradingHandler(BaseHTTPRequestHandler):
                                ON CONFLICT(market, side, name) DO UPDATE SET calc_type=excluded.calc_type, rate=excluded.rate, fixed_amount=excluded.fixed_amount, min_fee=excluded.min_fee, max_fee=excluded.max_fee, rounding=excluded.rounding, included=excluded.included, waived=excluded.waived, enabled=1""",
                             (target_market, item["side"], item["name"], calc_type, nonneg(item.get("rate", "0")), nonneg(fixed_amount), nonneg(min_fee), nonneg(item.get("max_fee", "0")), item.get("rounding", "cent"), 1 if included else 0, 1 if item.get("waived") else 0),
                         )
+                group = fee_group(market)
+                if "waiver_limit" in body:
+                    try:
+                        limit = decimal(body.get("waiver_limit"))
+                    except ValueError as exc:
+                        raise AppError("每月免收交易额格式无效") from exc
+                    if limit < 0:
+                        raise AppError("每月免收交易额不能为负")
+                    conn.execute(
+                        "INSERT INTO fee_waiver_limits(market, monthly_limit) VALUES (?, ?) "
+                        "ON CONFLICT(market) DO UPDATE SET monthly_limit = excluded.monthly_limit",
+                        (group, money(limit)),
+                    )
                 conn.commit()
                 response_market = "a" if len(markets) > 1 else markets[0]
                 logger.info("费用规则已保存 market=%s 项目数=%d", response_market, len(rules))
-                self._send({"ok": True, "market": response_market, "rules": [dict(row) for row in conn.execute("SELECT * FROM fee_rules WHERE market = ? ORDER BY side, id", (markets[0],))]})
+                self._send({"ok": True, "market": response_market, "rules": [dict(row) for row in conn.execute("SELECT * FROM fee_rules WHERE market = ? ORDER BY side, id", (markets[0],))], "waiver_limit": money(fee_waiver_limit(conn, group))})
             elif note_route:
                 watch_id = route_id(note_route, "关注")
                 note_id = int(note_route["note_id"])
@@ -3104,9 +3536,23 @@ class TradingHandler(BaseHTTPRequestHandler):
                 conn.close()
 
 
+def init_all_accounts() -> None:
+    with managed_connect(INDEX_DB) as index:
+        rows = index.execute("SELECT db_path FROM accounts ORDER BY id").fetchall()
+    for row in rows:
+        path = ROOT / row["db_path"]
+        if not path.exists():
+            continue
+        try:
+            init_account(path)
+        except Exception as error:
+            logger.warning("账号库初始化失败 %s：%s", path, error)
+
+
 def create_server(host: str = "0.0.0.0", port: int = 8765) -> ThreadingHTTPServer:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     init_index()
+    init_all_accounts()
     server = ThreadingHTTPServer((host, port), TradingHandler)
     server.daemon_threads = True
     return server
